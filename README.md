@@ -78,10 +78,8 @@ never counts as a branch that failed.
   pattern over the regex size limit are an invalid schema. DESIGN.md JS-6a lists each
   difference.
 
-`std.json.schema` ends the `pattern` it writes for strict 64-bit integers, non-finite
-floats and bytes with the look-ahead `(?![\s\S])`, so `compile` refuses those schemas
-until std writes `$` there. `std_json_schema_shapes_compile` in `laws.hirsel` holds every
-shape std writes, with that refusal.
+`std_json_schema_shapes_compile` in `laws.hirsel` compiles every shape `std.json.schema`
+writes and checks it against values std encodes and values it never writes.
 
 ## Laws
 
