@@ -9,6 +9,9 @@ const U64_MAX: u64 = 18446744073709551615
 // Bytes of string that one work unit pays for (JS-2).
 const STRING_UNIT: u64 = 256
 
+// Bytes of compiled pattern program that one unit per searched block pays for (JS-2).
+const PROGRAM_UNIT: u64 = 1024
+
 const T_NULL: u8 = 1
 
 const T_BOOLEAN: u8 = 2
@@ -84,6 +87,7 @@ type Node: shareable + send {
     below: Option[Limit],
     min_length: Option[u64],
     max_length: Option[u64],
+    pattern: Option[u64],
     format: Option[String],
     min_items: Option[u64],
     max_items: Option[u64],
@@ -100,9 +104,17 @@ type Node: shareable + send {
     negated: Option[u64],
 }
 
+// JS-6a. One compiled `pattern`. `cost` is the work units per started 256 bytes searched.
+type Pattern: shareable + send {
+    re: regex.Regex,
+    source: String,
+    cost: u64,
+}
+
 /// JS-1. A compiled schema. It owns its tables and borrows nothing from the document.
 pub opaque type Schema: shareable + send {
     nodes: List[Node],
+    patterns: List[Pattern],
     depth: u64,
     work: u64,
 }
@@ -115,6 +127,7 @@ type Pending {
 
 type Compiler {
     nodes: List[Node],
+    patterns: List[Pattern],
     places: Map[String, u64],
     pending: List[Pending],
     path: String,
@@ -375,6 +388,7 @@ fn blank() -> Node {
         below: None,
         min_length: None,
         max_length: None,
+        pattern: None,
         format: None,
         min_items: None,
         max_items: None,
@@ -511,7 +525,148 @@ fn pointer(reference: String, c: Compiler) -> Result[String, Invalid] {
 
 fn ignored(k: String) -> bool {
     k == "title" || k == "description" || k == "$comment" || k == "default" || k == "examples" ||
-        k == "deprecated" || k == "readOnly" || k == "writeOnly"
+        k == "deprecated" || k == "readOnly" || k == "writeOnly" || k == "contentEncoding" || k ==
+        "contentMediaType" || k == "contentSchema"
+}
+
+fn push_range(mut out: String, p: String, from: u64, to: u64) {
+    if to > from {
+        string.push(mut out, string.slice(p, from, to))
+    }
+}
+
+// ECMA-262 WhiteSpace and LineTerminator, the members of `\s` (JS-6a).
+fn ecma_space() -> String {
+    "\\t\\n\\x0B\\x0C\\r\\x20\\x{A0}\\x{1680}\\x{2000}-\\x{200A}\\x{2028}\\x{2029}\\x{202F}\\x{205F}\\x{3000}\\x{FEFF}"
+}
+
+// JS-6a. The regex package text of an ECMA-262 escape `\e` whose meaning differs, or "".
+fn ecma_escape(e: u8, class: bool) -> String {
+    if e == b'd' {
+        "[0-9]"
+    } else if e == b'D' {
+        "[^0-9]"
+    } else if e == b'w' {
+        "[0-9A-Za-z_]"
+    } else if e == b'W' {
+        "[^0-9A-Za-z_]"
+    } else if e == b's' {
+        "[\(ecma_space())]"
+    } else if e == b'S' {
+        "[^\(ecma_space())]"
+    } else if e == b'b' && class {
+        "\\x08"
+    } else if e == b'b' {
+        "(?-u:\\b)"
+    } else if e == b'B' && !class {
+        "(?-u:\\B)"
+    } else {
+        ""
+    }
+}
+
+fn ascii_letter(b: u8) -> bool {
+    b >= b'a' && b <= b'z' || b >= b'A' && b <= b'Z'
+}
+
+// JS-6a. Rewrites the ECMA-262 constructs whose meaning differs from the regex package's
+// into text with the ECMA-262 meaning. Every other byte is copied.
+fn translate(p: String) -> String {
+    let n = string.byte_len(p)
+    let mut out: String = string.new()
+    let mut class = false
+    let mut run: u64 = 0
+    let mut i: u64 = 0
+    while i < n {
+        let b = byte_at(p, i)
+        if b == b'\\' && i + 1 < n {
+            let e = byte_at(p, i + 1)
+            if e == b'c' && i + 2 < n && ascii_letter(byte_at(p, i + 2)) {
+                push_range(mut out, p, run, i)
+                let code: u64 = int.widen(byte_at(p, i + 2) % 32)
+                let hex_digits: String = "0123456789ABCDEF"
+                string.push(mut out, "\\x")
+                string.push(mut out, string.slice(hex_digits, code / 16, code / 16 + 1))
+                string.push(mut out, string.slice(hex_digits, code % 16, code % 16 + 1))
+                i += 3
+                run = i
+                continue
+            }
+            let swap = ecma_escape(e, class)
+            if string.byte_len(swap) != 0 {
+                push_range(mut out, p, run, i)
+                string.push(mut out, swap)
+                i += 2
+                run = i
+                continue
+            }
+            i += 2
+            continue
+        }
+        if class {
+            if b == b']' {
+                class = false
+            } else if b == b'[' || b == b'&' || b == b'~' {
+                push_range(mut out, p, run, i)
+                string.push(mut out, "\\")
+                run = i
+            }
+            i += 1
+            continue
+        }
+        if b == b'[' {
+            let negated = i + 1 < n && byte_at(p, i + 1) == b'^'
+            let first = if negated {
+                i + 2
+            } else {
+                i + 1
+            }
+            if first < n && byte_at(p, first) == b']' {
+                // `[]` matches nothing and `[^]` matches every code point.
+                push_range(mut out, p, run, i)
+                string.push(mut out, if negated {
+                    "[\\x{0}-\\x{10FFFF}]"
+                } else {
+                    "[^\\x{0}-\\x{10FFFF}]"
+                })
+                i = first + 1
+                run = i
+                continue
+            }
+            class = true
+            i = first
+            continue
+        }
+        if b == b'.' {
+            push_range(mut out, p, run, i)
+            string.push(mut out, "[^\\n\\r\\x{2028}\\x{2029}]")
+            run = i + 1
+        }
+        i += 1
+    }
+    push_range(mut out, p, run, n)
+    take out
+}
+
+// JS-6a. Compiles a `pattern` once, or names why the regex package refuses it.
+fn pattern(source: String, c: Compiler) -> Result[Pattern, Invalid] {
+    let re = match regex.new(translate(source)) {
+        Ok(take re) => take re,
+        Error(TooBig(most)) => return Error(bad(c,
+            "the pattern compiles larger than the regex size limit of \(most) bytes")),
+        Error(Syntax(e)) => {
+            let why = match e.kind {
+                UnsupportedLookAround => "look-around is not supported",
+                UnsupportedBackreference => "backreferences are not supported",
+                UnicodePropertyNotFound => "the Unicode property is not supported",
+                UnicodePropertyValueNotFound => "the Unicode property is not supported",
+                _ => "the pattern is not valid regex syntax",
+            }
+            return Error(bad(c, "`pattern`: \(why)"))
+        },
+    }
+    let cost = regex.size(re) / PROGRAM_UNIT + 1
+    Ok(Pattern(re: take re, source: string.from(source), cost))
 }
 
 // JS-3, JS-4. Compiles one member of a schema object into `node`.
@@ -553,6 +708,13 @@ fn keyword(k: String, v: std.json.Json, mut node: Node, mut c: Compiler, here: u
         node.min_items = count(v, c)?
     } else if k == "maxItems" {
         node.max_items = count(v, c)?
+    } else if k == "pattern" {
+        let Str(source) = v else {
+            return Error(bad(c, "the value must be a string"))
+        }
+        let compiled = pattern(text.as_string(source), c)?
+        node.pattern = Some(list.len(c.patterns))
+        list.push(mut c.patterns, take compiled)
     } else if k == "format" {
         let Str(name) = v else {
             return Error(bad(c, "the value must be a string"))
@@ -670,8 +832,8 @@ pub fn compile(schema: std.json.Json, bounds: Bounds) -> Result[Schema, Invalid]
     } else {
         bounds.depth
     }
-    let mut c = Compiler(nodes: list.new(), places: map.new(), pending: list.new(),
-        path: string.new(), depth)
+    let mut c = Compiler(nodes: list.new(), patterns: list.new(), places: map.new(),
+        pending: list.new(), path: string.new(), depth)
     let mut unlimited: u64 = U64_MAX
     let found = scan(schema, mut c.path, mut unlimited)
     match take found {
@@ -691,7 +853,8 @@ pub fn compile(schema: std.json.Json, bounds: Bounds) -> Result[Schema, Invalid]
         c.nodes[at].target = Some(target)
         i += 1
     }
-    Ok(Schema(nodes: replace(mut c.nodes, list.new()), depth, work: bounds.work))
+    Ok(Schema(nodes: replace(mut c.nodes, list.new()), patterns: replace(mut c.patterns,
+        list.new()), depth, work: bounds.work))
 }
 
 fn spend(mut run: Run, units: u64) -> Result[(), Stop] {
@@ -834,7 +997,7 @@ fn numbers(node: Node, spelling: String, mut run: Run) -> Result[(), Stop] {
     Ok(())
 }
 
-fn strings(node: Node, s: String, format: Option[scoped fn(String, String) -> bool],
+fn strings(schema: Schema, node: Node, s: String, format: Option[scoped fn(String, String) -> bool],
     mut run: Run) -> Result[(), Stop] {
     if node.min_length != None || node.max_length != None {
         spend(mut run, string.byte_len(s) / STRING_UNIT)?
@@ -848,6 +1011,20 @@ fn strings(node: Node, s: String, format: Option[scoped fn(String, String) -> bo
             if points > most {
                 return fails(mut run, "the string has \(points) code points; maxLength is \(most)")
             }
+        }
+    }
+    if let Some(at) = node.pattern {
+        let p = schema.patterns[at]
+        let blocks = string.byte_len(s) / STRING_UNIT + 1
+        let units = if blocks > U64_MAX / p.cost {
+            U64_MAX
+        } else {
+            blocks * p.cost
+        }
+        spend(mut run, units)?
+        let mut cache = regex.cache(p.re, 0)
+        if !regex.is_match(p.re, mut cache, s, 0) {
+            return fails(mut run, "the string does not match the pattern `\(p.source)`")
         }
     }
     if let Some(name) = node.format {
@@ -966,7 +1143,7 @@ fn keywords(s: Schema, node: Node, x: std.json.Json, format: Option[scoped fn(St
     }
     match x {
         Num(n) => numbers(node, text.as_string(n), mut run)?,
-        Str(t) => strings(node, text.as_string(t), format, mut run)?,
+        Str(t) => strings(s, node, text.as_string(t), format, mut run)?,
         Arr(_) => arrays(s, node, x, format, mut run, level)?,
         Obj(_) => objects(s, node, x, format, mut run, level)?,
         _ => {},

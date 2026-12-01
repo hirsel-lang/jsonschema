@@ -2,9 +2,10 @@
 
 The package validates a JSON value against a JSON Schema draft 2020-12 document at run
 time. Schemas are untrusted input that a program loads while it runs. The package is pure
-Hirsel, has `authority: []` and depends on `std@1` only. It has one module, `jsonschema`.
+Hirsel, has `authority: []` and depends on `std@1` and `hirsel.ai/regex@1`. It has one module,
+`jsonschema`.
 
-Rules are numbered JS-1 to JS-9. The laws cite them.
+Rules are numbered JS-1 to JS-9, with JS-6a for `pattern`. The laws cite them.
 
 ## JS-1: API
 
@@ -63,7 +64,10 @@ names the depth bound.
 - one for each pair of values compared by `const` or `enum`, and one for each member of an
   object compared;
 - one for each 256 bytes of a string that `minLength` or `maxLength` counts, or that
-  `const` or `enum` compares.
+  `const` or `enum` compares;
+- for each `pattern` applied to a string, `(b / 256 + 1) × (s / 1024 + 1)` units, where `b`
+  is the string's byte length and `s` is `regex.size` of the compiled pattern. One search
+  takes O((b + 1) × s) steps in the regex package (its RE-7), so this bounds it.
 
 Every loop in `check` pays a unit for each step, so the time of a check is bounded by
 `work` whatever the schema and the instance are. The caller's `format` check is not
@@ -95,6 +99,7 @@ accepts none.
 | `enum` | an array | every value |
 | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum` | a number | numbers |
 | `minLength`, `maxLength` | a non-negative integer | strings |
+| `pattern` | a string the regex package compiles (JS-6a) | strings |
 | `format` | a string | strings (JS-6) |
 | `minItems`, `maxItems` | a non-negative integer | arrays |
 | `prefixItems` | a non-empty array of schemas | arrays |
@@ -129,17 +134,19 @@ a keyword that could reject a value.
 
 - **Every other keyword is refused.** A keyword that is not in the JS-3 table and not in
   the ignored list below makes the schema invalid. This covers the 2020-12 keywords this
-  package does not implement: `pattern`, `patternProperties`, `propertyNames`,
+  package does not implement: `patternProperties`, `propertyNames`,
   `unevaluatedItems`, `unevaluatedProperties`, `dependentSchemas`, `dependentRequired`,
   `if`, `then`, `else`, `contains`, `minContains`, `maxContains`, `uniqueItems`,
   `multipleOf`, `minProperties`, `maxProperties`, `$anchor`, `$dynamicRef`,
-  `$dynamicAnchor`, `$vocabulary`, `contentEncoding`, `contentMediaType` and
-  `contentSchema`. It also covers every keyword the package does not know, including
+  `$dynamicAnchor` and `$vocabulary`. It also covers every keyword the package does not know, including
   misspelled keywords and vendor extensions. The specification lets a validator ignore an
   unknown keyword. This package refuses it, because an ignored misspelling of `maxLength`
   accepts values the author meant to reject. The reason text names the keyword.
 - **Ignored keywords.** `title`, `description`, `$comment`, `default`, `examples`,
-  `deprecated`, `readOnly` and `writeOnly` are ignored with any value.
+  `deprecated`, `readOnly` and `writeOnly` are ignored with any value. So are
+  `contentEncoding`, `contentMediaType` and `contentSchema`: in 2020-12 they are annotations
+  and do not assert (Validation §8.1), so they can never reject a value. `contentSchema` is
+  not compiled.
 - **`$schema`** is accepted at the root only, and only with the value
   `https://json-schema.org/draft/2020-12/schema`. A missing `$schema` means 2020-12.
 - **`$id`** is accepted at the root only, and only as a string without `#`. It changes
@@ -180,6 +187,48 @@ makes the value invalid. `format` never applies to a value that is not a string.
 
 The package ships no format checks. The caller decides what each name means, including
 names it does not know.
+
+## JS-6a: Patterns
+
+`pattern` is compiled once, in `compile`, with `hirsel.ai/regex` (Rust `regex` syntax,
+leftmost-first, no look-around or backreferences). `check` asks whether the pattern matches
+anywhere in the string: `pattern` is not anchored, as the specification says. A string
+that does not match is a `Violation` at the string.
+
+The specification asks for ECMA-262 regular expressions. Before compiling, the package
+rewrites the ECMA-262 escapes whose meaning differs from Rust's into text with the
+ECMA-262 meaning, and copies every other byte. The differences it relies on:
+
+- **`\d`, `\D`.** ECMA-262 `\d` is ASCII `[0-9]`; Rust's is Unicode `Nd`. The package goes
+  the ECMA-262 way: `\d` becomes `[0-9]` and `\D` `[^0-9]`.
+- **`\w`, `\W`, `\b`, `\B`.** ECMA-262 word characters are `[0-9A-Za-z_]`; Rust's are
+  Unicode. The package goes the ECMA-262 way, with ASCII classes and `(?-u:\b)`, `(?-u:\B)`.
+- **`\s`, `\S`.** ECMA-262 `\s` is WhiteSpace and LineTerminator, which has U+FEFF; Rust's
+  is Unicode `White_Space`, which does not. The package goes the ECMA-262 way with an
+  explicit class.
+- **`.`.** ECMA-262 `.` excludes the four line terminators `\n`, `\r`, U+2028 and U+2029;
+  Rust's excludes only `\n`. The package goes the ECMA-262 way.
+- **`\cX`.** ECMA-262 has control escapes; Rust does not. The package writes `\cX` as the
+  control character `X mod 32`.
+- **`[]`, `[^]`, `[` in a class.** ECMA-262 `[]` matches nothing, `[^]` every code point, and
+  `[`, `&` and `~` in a class are literals; Rust nests classes and has set operators. The
+  package goes the ECMA-262 way.
+- **`^` and `$`.** Without the `m` flag they mean start and end of input in both. No rewrite.
+- **Unicode.** Both match code points, as ECMA-262 does with the `u` flag, which JSON
+  Schema 2020-12 requires. No rewrite.
+
+Rust syntax that ECMA-262 lacks, such as inline flags, `\A`, `\z` and class set
+operators outside the rewrite above, is accepted with its Rust meaning. ECMA-262 syntax
+that Rust lacks is refused:
+
+- A pattern the regex package refuses is `Invalid` at the keyword: look-around,
+  backreferences, Unicode properties other than `Decimal_Number` and `White_Space` (the
+  only ones the package has data for), and anything else outside its syntax.
+- A pattern whose compiled program passes the regex package's own size limit
+  (10,485,760 bytes, its `TooBig`) is `Invalid` at the keyword.
+
+The package never special-cases a pattern's text beyond the rewrite above. A pattern that
+ends with the look-ahead `(?![\s\S])`, meaning end of input, is refused; write `$`.
 
 ## JS-7: Values, numbers and equality
 
@@ -229,7 +278,7 @@ Each call reports one error: the first one in this order.
   whole document has been visited, in document order.
 - `check` applies the keywords of one schema in this fixed order: `type`, `const`, `enum`,
   `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `minLength`, `maxLength`,
-  `format`, `minItems`, `maxItems`, `prefixItems` and `items` (elements in order),
+  `pattern`, `format`, `minItems`, `maxItems`, `prefixItems` and `items` (elements in order),
   `required` (names in order), `properties` and `additionalProperties` (members in
   instance order), `$ref`, `allOf`, `anyOf`, `oneOf`, `not`.
 
@@ -242,8 +291,8 @@ branches are dropped. A missing `required` member is reported at the object. A m
 ## JS-9: Out of scope
 
 - Fetching or registering other schema documents, `$id` resolution and anchors.
-- The keywords JS-4 lists as refused. `pattern` needs an ECMA-262 regular expression
-  engine, which no Hirsel package provides.
+- The keywords JS-4 lists as refused.
+- ECMA-262 regular expression features the regex package lacks (JS-6a).
 - Format checks of any kind (JS-6).
 - Other drafts. A `$schema` that names one is refused.
 - Annotation collection and the specification's output formats. One error is reported.

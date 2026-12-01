@@ -153,9 +153,9 @@ fn js8_first_error_path() -> Result[(), String] {
     want(run("{\"items\":{\"anyOf\":[{\"type\":\"null\"},{\"items\":false}]}}", "[null,[],[1]]",
         jsonschema.defaults(), None), Violated("/2"), "anyOf reports at its value")?
     want(
-        run("{\"properties\":{\"a~b\":{\"allOf\":[true,{\"pattern\":\"x\"}]}}}", "1",
+        run("{\"properties\":{\"a~b\":{\"allOf\":[true,{\"uniqueItems\":true}]}}}", "1",
             jsonschema.defaults(), None),
-        Refused("/properties/a~0b/allOf/1/pattern"),
+        Refused("/properties/a~0b/allOf/1/uniqueItems"),
         "unsupported keyword",
     )?
     want(run("{\"type\":\"object\",\"minLength\":-1,\"maxItems\":1.5}", "1", jsonschema.defaults(),
@@ -222,4 +222,168 @@ fn cenote_case_model_schemas() -> Result[(), String] {
         "/case_id"), "empty case id")?
     want(run(arguments, "{\"case_id\":\"c1\",\"amount\":0}", jsonschema.defaults(), None), Violated(
         "/amount"), "amount below 1")
+}
+
+/// JS-6a. A pattern the regex package refuses is invalid at the keyword, and so is one whose
+/// program passes the package's size limit. A search pays, for each started 256 bytes of
+/// string, one unit per started KiB of program; `a` and `^b` compile to under 1 KiB.
+@test
+fn js6a_pattern_refusals_and_charge() -> Result[(), String] {
+    want(run("{\"items\":{\"pattern\":\"a(?=b)\"}}", "[]", jsonschema.defaults(), None), Refused(
+        "/items/pattern"), "look-ahead")?
+    want(run("{\"pattern\":\"(a)\\\\1\"}", "1", jsonschema.defaults(), None), Refused("/pattern"),
+        "backreference")?
+    want(run("{\"pattern\":\"a{1000}{1000}\"}", "1", jsonschema.defaults(), None), Refused(
+        "/pattern"), "size limit")?
+    want(run("{\"pattern\":7}", "1", jsonschema.defaults(), None), Refused("/pattern"),
+        "not a string")?
+    want(run("{\"pattern\":\"b\"}", "\"abc\"", jsonschema.defaults(), None), Valid, "unanchored")?
+    want(run("{\"items\":{\"pattern\":\"^b\"}}", "[\"abc\"]", jsonschema.defaults(), None),
+        Violated("/0"), "anchored miss")?
+    // ECMA-262 word boundaries are ASCII: `é` is not a word character, so `\ba` matches
+    // in `éa`, and `\Ba` matches in `ba` but not in `éa`.
+    want(run("{\"pattern\":\"\\\\ba\"}", "\"\\u00e9a\"", jsonschema.defaults(), None), Valid,
+        "ASCII word boundary")?
+    want(run("{\"pattern\":\"\\\\Ba\"}", "\"ba\"", jsonschema.defaults(), None), Valid,
+        "ASCII non-boundary")?
+    want(run("{\"pattern\":\"\\\\Ba\"}", "\"\\u00e9a\"", jsonschema.defaults(), None), Violated(""),
+        "ASCII non-boundary after a non-ASCII letter")?
+    // One unit for the value and one for the application; the search costs the third.
+    want(run("{\"pattern\":\"a\"}", "\"a\"", limits(64, 3), None), Valid, "three units")?
+    want(run("{\"pattern\":\"a\"}", "\"a\"", limits(64, 2), None), Spent(Work), "two units")
+}
+
+// One shape std.json.schema writes: the schema compiles, or is refused at `refused`, and
+// each valid value passes and each invalid value is a violation at the root.
+fn std_shape[T: codec](label: String, f: std.json.Format[T], refused: Option[String], valid: List[
+    String], invalid: List[String]) -> Result[(), String] {
+    let mut out: Bytes = list.new()
+    let Ok(_) = std.json.schema(mut out, f, list.new()) else {
+        return Error("\(label): std.json.schema refused")
+    }
+    let Ok(schema) = string.from_utf8(take out) else {
+        return Error("\(label): the schema is not UTF-8")
+    }
+    if let Some(path) = refused {
+        for v in valid {
+            want(run(schema, v, jsonschema.defaults(), None), Refused(string.from(path)), label)?
+        }
+        return Ok(())
+    }
+    for v in valid {
+        want(run(schema, v, jsonschema.defaults(), None), Valid, "\(label) \(v)")?
+    }
+    for v in invalid {
+        let got = run(schema, v, jsonschema.defaults(), None)
+        let Violated(_) = view got else {
+            return Error("\(label) \(v): got \(show(got)), want a violation")
+        }
+    }
+    Ok(())
+}
+
+fn texts(a: String, b: String, c: String) -> List[String] {
+    let mut out: List[String] = list.new()
+    list.push(mut out, string.from(a))
+    if string.byte_len(b) != 0 {
+        list.push(mut out, string.from(b))
+    }
+    if string.byte_len(c) != 0 {
+        list.push(mut out, string.from(c))
+    }
+    take out
+}
+
+type StdLeaf: codec = Empty | One(u8) | Two(u16, String)
+
+type StdTree: codec {
+    value: u32,
+    kids: List[StdTree],
+}
+
+type StdRecord: codec {
+    a: u8,
+    b: Option[String],
+}
+
+/// Every shape std.json.schema writes (core/std/json_schema.hirsel), in both profiles, with
+/// values derived by hand from the writer's rules. Strict 64-bit integers, strict floats and
+/// Bytes end their pattern with the look-ahead `(?![\s\S])`, which the regex package
+/// refuses, so they are refused at the pattern until std writes `$` there.
+@test
+fn std_json_schema_shapes_compile() -> Result[(), String] {
+    let none: Option[String] = None
+    let bool_f: std.json.Format[bool] = result.unwrap(std.json.typed())
+    std_shape("bool", bool_f, none, texts("true", "false", ""), texts("1", "null", ""))?
+    let char_f: std.json.Format[char] = result.unwrap(std.json.typed())
+    std_shape("char", char_f, none, texts("\"x\"", "\"é\"", ""), texts("\"xy\"", "\"\"", ""))?
+    let string_f: std.json.Format[String] = result.unwrap(std.json.typed())
+    std_shape("String", string_f, none, texts("\"\"", "\"a b\"", ""), texts("1", "", ""))?
+    let u8_f: std.json.Format[u8] = result.unwrap(std.json.typed())
+    std_shape("u8", u8_f, none, texts("0", "255", ""), texts("256", "-1", "1.5"))?
+    let u16_f: std.json.Format[u16] = result.unwrap(std.json.typed())
+    std_shape("u16", u16_f, none, texts("65535", "", ""), texts("65536", "", ""))?
+    let u32_f: std.json.Format[u32] = result.unwrap(std.json.typed())
+    std_shape("u32", u32_f, none, texts("4294967295", "", ""), texts("4294967296", "", ""))?
+    let i8_f: std.json.Format[i8] = result.unwrap(std.json.typed())
+    std_shape("i8", i8_f, none, texts("-128", "127", ""), texts("-129", "128", ""))?
+    let i16_f: std.json.Format[i16] = result.unwrap(std.json.typed())
+    std_shape("i16", i16_f, none, texts("-32768", "32767", ""), texts("-32769", "32768", ""))?
+    let i32_f: std.json.Format[i32] = result.unwrap(std.json.typed())
+    std_shape("i32", i32_f, none, texts("-2147483648", "2147483647", ""), texts("2147483648", "",
+        ""))?
+    let pattern = Some("/pattern")
+    let u64_f: std.json.Format[u64] = result.unwrap(std.json.typed())
+    std_shape("strict u64", u64_f, pattern, texts("\"0\"", "\"18446744073709551615\"", ""), texts(
+        "\"18446744073709551616\"", "\"01\"", "18446744073709551615"))?
+    let i64_f: std.json.Format[i64] = result.unwrap(std.json.typed())
+    std_shape("strict i64", i64_f, pattern, texts("\"-9223372036854775808\"",
+        "\"9223372036854775807\"", ""), texts("\"9223372036854775808\"", "\"-0\"", ""))?
+    let f64_f: std.json.Format[f64] = result.unwrap(std.json.typed())
+    std_shape("strict f64", f64_f, pattern, texts("1.5", "\"NaN\"", "\"-Infinity\""), texts(
+        "\"nan\"", "\"Infinity \"", ""))?
+    let f32_f: std.json.Format[f32] = result.unwrap(std.json.typed())
+    std_shape("strict f32", f32_f, pattern, texts("0", "\"Infinity\"", ""), texts("\"1\"", "", ""))?
+    // Bytes 00 01 02 FF are AAEC/w==; the last digit before `==` must have four zero bits.
+    let bytes_f: std.json.Format[Bytes] = result.unwrap(std.json.typed())
+    std_shape("Bytes", bytes_f, pattern, texts("\"AAEC/w==\"", "\"\"", "\"AAE=\""), texts(
+        "\"AB==\"", "\"AAE\"", "\"AAEC\\n\""))?
+    let u64_i: std.json.Format[u64] = result.unwrap(std.json.interop())
+    std_shape("interop u64", u64_i, none, texts("18446744073709551615", "0", ""), texts(
+        "18446744073709551616", "\"1\"", ""))?
+    let i64_i: std.json.Format[i64] = result.unwrap(std.json.interop())
+    std_shape("interop i64", i64_i, none, texts("-9223372036854775808", "", ""), texts(
+        "9223372036854775808", "", ""))?
+    let f64_i: std.json.Format[f64] = result.unwrap(std.json.interop())
+    std_shape("interop f64", f64_i, none, texts("1.5", "-2e300", ""), texts("\"NaN\"", "", ""))?
+    let list_f: std.json.Format[List[u16]] = result.unwrap(std.json.typed())
+    std_shape("List", list_f, none, texts("[]", "[1,2]", ""), texts("[1,\"a\"]", "{}", ""))?
+    // Strict writes every map as an array of pairs; Interop writes a String-keyed map as an
+    // object.
+    let map_f: std.json.Format[Map[String, bool]] = result.unwrap(std.json.interop())
+    std_shape("interop string Map", map_f, none, texts("{}", "{\"a\":true}", ""), texts("{\"a\":1}",
+        "[]", ""))?
+    let strict_map_f: std.json.Format[Map[String, bool]] = result.unwrap(std.json.typed())
+    std_shape("strict string Map", strict_map_f, none, texts("[]", "[[\"a\",true]]", ""), texts(
+        "{}", "[[\"a\",1]]", ""))?
+    let pairs_f: std.json.Format[Map[u8, String]] = result.unwrap(std.json.typed())
+    std_shape("Map pairs", pairs_f, none, texts("[]", "[[1,\"a\"]]", ""), texts("[[1]]",
+        "[[256,\"a\"]]", "{}"))?
+    let option_f: std.json.Format[Option[u16]] = result.unwrap(std.json.typed())
+    std_shape("Option", option_f, none, texts("null", "3", ""), texts("\"a\"", "", ""))?
+    let outcome_f: std.json.Format[Result[u8, String]] = result.unwrap(std.json.typed())
+    std_shape("Result", outcome_f, none, texts("{\"ok\":1}", "{\"error\":\"x\"}", ""), texts(
+        "{\"ok\":\"x\"}", "{\"ok\":1,\"error\":\"x\"}", "{}"))?
+    let tuple_f: std.json.Format[(u16, bool)] = result.unwrap(std.json.typed())
+    std_shape("tuple", tuple_f, none, texts("[7,true]", "", ""), texts("[7]", "[7,true,0]", ""))?
+    let sum_f: std.json.Format[StdLeaf] = result.unwrap(std.json.typed())
+    std_shape("sum", sum_f, none, texts("\"Empty\"", "{\"One\":5}", "{\"Two\":[1,\"a\"]}"), texts(
+        "\"Nope\"", "{\"One\":256}", "{\"Two\":[1]}"))?
+    let record_f: std.json.Format[StdRecord] = result.unwrap(std.json.typed())
+    std_shape("record", record_f, none, texts("{\"a\":1}", "{\"a\":1,\"b\":null}",
+        "{\"a\":1,\"b\":\"x\"}"), texts("{\"b\":\"x\"}", "{\"a\":1,\"c\":0}", ""))?
+    let tree_f: std.json.Format[StdTree] = result.unwrap(std.json.typed())
+    std_shape("recursive record", tree_f, none, texts("{\"value\":1,\"kids\":[]}",
+        "{\"value\":1,\"kids\":[{\"value\":2,\"kids\":[]}]}", ""), texts(
+        "{\"value\":1,\"kids\":[{\"value\":2}]}", "{\"value\":1}", ""))
 }

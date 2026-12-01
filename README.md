@@ -2,7 +2,7 @@
 
 A bounded JSON Schema draft 2020-12 validator for Hirsel, for schemas a program loads while
 it runs. The package is `hirsel.ai/jsonschema@1`: pure Hirsel, `authority: []`, and it
-depends on `std@1` only. [DESIGN.md](DESIGN.md) is the full contract, rules JS-1 to JS-9.
+depends on `std@1` and `hirsel.ai/regex@1`. [DESIGN.md](DESIGN.md) is the full contract, rules JS-1 to JS-9.
 
 ## Validating
 
@@ -52,15 +52,16 @@ never counts as a branch that failed.
 `type`, `const`, `enum`, `required`, `properties`, `additionalProperties`, `items`,
 `prefixItems`, `minLength`, `maxLength`, `minimum`, `maximum`, `exclusiveMinimum`,
 `exclusiveMaximum`, `minItems`, `maxItems`, `allOf`, `anyOf`, `oneOf`, `not`, `format`,
-`$defs`, `definitions` and `$ref`. Boolean schemas and object schemas are supported.
+`pattern`, `$defs`, `definitions` and `$ref`. Boolean schemas and object schemas are supported.
 
 - A `$ref` is `#` or `#` and a JSON Pointer to a subschema of the same document, such as
   `#/$defs/name`. Every other `$ref` names another document and is an invalid schema.
 - `title`, `description`, `$comment`, `default`, `examples`, `deprecated`, `readOnly` and
-  `writeOnly` are ignored. `$schema` naming 2020-12 and a `$id` without a fragment are
-  accepted at the root.
+  `writeOnly` are ignored, and so are the annotations `contentEncoding`,
+  `contentMediaType` and `contentSchema`. `$schema` naming 2020-12 and a `$id` without a
+  fragment are accepted at the root.
 - **Every other keyword is an invalid schema.** That covers the 2020-12 keywords this
-  package does not implement, such as `pattern`, `if`, `contains`, `uniqueItems`,
+  package does not implement, such as `patternProperties`, `if`, `contains`, `uniqueItems`,
   `multipleOf`, `dependentSchemas`, `unevaluatedProperties`, `$anchor` and `$dynamicRef`,
   and every keyword it does not know. An ignored misspelling of `maxLength` would accept
   values the author meant to reject.
@@ -70,8 +71,17 @@ never counts as a branch that failed.
 - Numbers are compared as exact decimals, never as floats. `1.0` is an integer. Lengths
   count Unicode code points.
 
-`std.json.schema` writes `pattern` and `contentEncoding` for 64-bit integers, bytes and
-non-finite floats. `compile` refuses a schema that has them.
+- `pattern` is compiled once with `hirsel.ai/regex` and is not anchored. The package
+  rewrites the ECMA-262 escapes whose meaning differs from Rust's (`\d`, `\w`, `\s`, `\b`,
+  `.`, `\cX` and a few class forms) so they keep their ECMA-262 meaning. Look-around,
+  backreferences, Unicode properties other than `Decimal_Number` and `White_Space`, and a
+  pattern over the regex size limit are an invalid schema. DESIGN.md JS-6a lists each
+  difference.
+
+`std.json.schema` ends the `pattern` it writes for strict 64-bit integers, non-finite
+floats and bytes with the look-ahead `(?![\s\S])`, so `compile` refuses those schemas
+until std writes `$` there. `std_json_schema_shapes_compile` in `laws.hirsel` holds every
+shape std writes, with that refusal.
 
 ## Laws
 
@@ -82,20 +92,21 @@ non-finite floats. `compile` refuses a schema that has them.
 two ways.
 
 - A case whose schema uses only supported keywords must give the suite's verdict for each
-  of its tests. There are 663 such tests.
-- Any other case must be refused by `compile`. There are 264 such cases, and
+  of its tests. There are 750 such tests.
+- Any other case must be refused by `compile`. There are 243 such cases, and
   `corpus.hirsel` names the refused keyword beside each one.
 
 | Files | Tests that must agree | Cases that must be refused |
 |---|---|---|
-| `anyOf`, `boolean_schema`, `const`, `default`, `enum`, `infinite-loop-detection`, `items`, `maxItems`, `maxLength`, `maximum`, `minItems`, `minLength`, `minimum`, `oneOf`, `required`, `type` | 372 | 0 |
+| `anyOf`, `boolean_schema`, `const`, `content`, `default`, `enum`, `infinite-loop-detection`, `items`, `maxItems`, `maxLength`, `maximum`, `minItems`, `minLength`, `minimum`, `oneOf`, `required`, `type` | 390 | 0 |
 | 20 `format-*` files, run without a format check | 140 | 0 |
-| `additionalProperties`, `allOf`, `id`, `not`, `properties`, `ref`, `optional/bignum` | 151 | 39 |
-| `anchor`, `contains`, `content`, `dependentRequired`, `dependentSchemas`, `dynamicRef`, `if-then-else`, `maxProperties`, `minProperties`, `multipleOf`, `pattern`, `patternProperties`, `propertyNames`, `unevaluatedItems`, `unevaluatedProperties`, `uniqueItems`, `vocabulary`, and `optional/` `cross-draft`, `dependencies-compatibility`, `dynamicRef`, `ecmascript-regex`, `float-overflow`, `format-assertion`, `non-bmp-regex`, `non-schemas` | 0 | 225 |
+| `additionalProperties`, `allOf`, `id`, `not`, `pattern`, `properties`, `ref`, and `optional/` `bignum`, `ecmascript-regex`, `non-bmp-regex` | 220 | 48 |
+| `anchor`, `contains`, `dependentRequired`, `dependentSchemas`, `dynamicRef`, `if-then-else`, `maxProperties`, `minProperties`, `multipleOf`, `patternProperties`, `propertyNames`, `unevaluatedItems`, `unevaluatedProperties`, `uniqueItems`, `vocabulary`, and `optional/` `cross-draft`, `dependencies-compatibility`, `dynamicRef`, `float-overflow`, `format-assertion`, `non-schemas` | 0 | 195 |
 
 The cases in the third row that are refused use `patternProperties`, `$anchor`, a nested
 `$id`, a `$ref` to another document, `multipleOf` or an unknown keyword beside the
-supported ones, or a `$ref` to a location that is not a subschema.
+supported ones, or a `$ref` to a location that is not a subschema. Three `pattern` cases
+are refused because they use `\p{Letter}`, which `hirsel.ai/regex` has no data for.
 
 Two kinds of suite input are left out. Both are outside this package by design.
 
@@ -108,4 +119,6 @@ Two kinds of suite input are left out. Both are outside this package by design.
 from DESIGN.md: a `$ref` cycle that reaches the depth bound, nested `oneOf` that reaches
 the work bound at an exact unit count, references to other documents, the JSON Pointer of
 the first error in an instance and in a schema, the caller's format check, and the
-case-state and handler-argument schemas of Cenote's case model.
+case-state and handler-argument schemas of Cenote's case model, `pattern` refusals,
+ASCII word boundaries and the work charge, and every schema shape `std.json.schema`
+writes.

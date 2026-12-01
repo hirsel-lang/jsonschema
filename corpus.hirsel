@@ -366,18 +366,61 @@ fn suite_contains() -> Result[(), String] {
 
 @test
 fn suite_content() -> Result[(), String] {
-    // contentMediaType
-    refuse("{\"contentMediaType\":\"application/json\"}",
-        "validation of string-encoded content based on media type")?
-    // contentEncoding
-    refuse("{\"contentEncoding\":\"base64\"}", "validation of binary string-encoding")?
-    // contentMediaType
-    refuse("{\"contentMediaType\":\"application/json\",\"contentEncoding\":\"base64\"}",
-        "validation of binary-encoded media type documents")?
-    // contentMediaType
-    refuse(
+    expect("{\"contentMediaType\":\"application/json\"}", "\"{\\\"foo\\\": \\\"bar\\\"}\"", true,
+        "validation of string-encoded content based on media type: a valid JSON document")?
+    expect("{\"contentMediaType\":\"application/json\"}", "\"{:}\"", true,
+        "validation of string-encoded content based on media type: an invalid JSON document; validates true")?
+    expect("{\"contentMediaType\":\"application/json\"}", "100", true,
+        "validation of string-encoded content based on media type: ignores non-strings")?
+    expect("{\"contentEncoding\":\"base64\"}", "\"eyJmb28iOiAiYmFyIn0K\"", true,
+        "validation of binary string-encoding: a valid base64 string")?
+    expect("{\"contentEncoding\":\"base64\"}", "\"eyJmb28iOi%iYmFyIn0K\"", true,
+        "validation of binary string-encoding: an invalid base64 string (% is not a valid character); validates true")?
+    expect("{\"contentEncoding\":\"base64\"}", "100", true,
+        "validation of binary string-encoding: ignores non-strings")?
+    expect("{\"contentMediaType\":\"application/json\",\"contentEncoding\":\"base64\"}",
+        "\"eyJmb28iOiAiYmFyIn0K\"", true,
+        "validation of binary-encoded media type documents: a valid base64-encoded JSON document")?
+    expect("{\"contentMediaType\":\"application/json\",\"contentEncoding\":\"base64\"}",
+        "\"ezp9Cg==\"", true,
+        "validation of binary-encoded media type documents: a validly-encoded invalid JSON document; validates true")?
+    expect("{\"contentMediaType\":\"application/json\",\"contentEncoding\":\"base64\"}", "\"{}\"",
+        true,
+        "validation of binary-encoded media type documents: an invalid base64 string that is valid JSON; validates true")?
+    expect("{\"contentMediaType\":\"application/json\",\"contentEncoding\":\"base64\"}", "100",
+        true, "validation of binary-encoded media type documents: ignores non-strings")?
+    expect(
         "{\"contentMediaType\":\"application/json\",\"contentEncoding\":\"base64\",\"contentSchema\":{\"type\":\"object\",\"required\":[\"foo\"],\"properties\":{\"foo\":{\"type\":\"string\"}}}}",
-        "validation of binary-encoded media type documents with schema")?
+        "\"eyJmb28iOiAiYmFyIn0K\"", true,
+        "validation of binary-encoded media type documents with schema: a valid base64-encoded JSON document")?
+    expect(
+        "{\"contentMediaType\":\"application/json\",\"contentEncoding\":\"base64\",\"contentSchema\":{\"type\":\"object\",\"required\":[\"foo\"],\"properties\":{\"foo\":{\"type\":\"string\"}}}}",
+        "\"eyJib28iOiAyMCwgImZvbyI6ICJiYXoifQ==\"", true,
+        "validation of binary-encoded media type documents with schema: another valid base64-encoded JSON document")?
+    expect(
+        "{\"contentMediaType\":\"application/json\",\"contentEncoding\":\"base64\",\"contentSchema\":{\"type\":\"object\",\"required\":[\"foo\"],\"properties\":{\"foo\":{\"type\":\"string\"}}}}",
+        "\"eyJib28iOiAyMH0=\"", true,
+        "validation of binary-encoded media type documents with schema: an invalid base64-encoded JSON document; validates true")?
+    expect(
+        "{\"contentMediaType\":\"application/json\",\"contentEncoding\":\"base64\",\"contentSchema\":{\"type\":\"object\",\"required\":[\"foo\"],\"properties\":{\"foo\":{\"type\":\"string\"}}}}",
+        "\"e30=\"", true,
+        "validation of binary-encoded media type documents with schema: an empty object as a base64-encoded JSON document; validates true")?
+    expect(
+        "{\"contentMediaType\":\"application/json\",\"contentEncoding\":\"base64\",\"contentSchema\":{\"type\":\"object\",\"required\":[\"foo\"],\"properties\":{\"foo\":{\"type\":\"string\"}}}}",
+        "\"W10=\"", true,
+        "validation of binary-encoded media type documents with schema: an empty array as a base64-encoded JSON document")?
+    expect(
+        "{\"contentMediaType\":\"application/json\",\"contentEncoding\":\"base64\",\"contentSchema\":{\"type\":\"object\",\"required\":[\"foo\"],\"properties\":{\"foo\":{\"type\":\"string\"}}}}",
+        "\"ezp9Cg==\"", true,
+        "validation of binary-encoded media type documents with schema: a validly-encoded invalid JSON document; validates true")?
+    expect(
+        "{\"contentMediaType\":\"application/json\",\"contentEncoding\":\"base64\",\"contentSchema\":{\"type\":\"object\",\"required\":[\"foo\"],\"properties\":{\"foo\":{\"type\":\"string\"}}}}",
+        "\"{}\"", true,
+        "validation of binary-encoded media type documents with schema: an invalid base64 string that is valid JSON; validates true")?
+    expect(
+        "{\"contentMediaType\":\"application/json\",\"contentEncoding\":\"base64\",\"contentSchema\":{\"type\":\"object\",\"required\":[\"foo\"],\"properties\":{\"foo\":{\"type\":\"string\"}}}}",
+        "100", true,
+        "validation of binary-encoded media type documents with schema: ignores non-strings")?
     Ok(())
 }
 
@@ -1691,47 +1734,126 @@ fn suite_optional_dynamicref() -> Result[(), String] {
 
 @test
 fn suite_optional_ecmascript_regex() -> Result[(), String] {
-    // pattern
-    refuse("{\"type\":\"string\",\"pattern\":\"^abc$\"}",
-        "ECMA 262 regex $ does not match trailing newline")?
-    // pattern
-    refuse("{\"type\":\"string\",\"pattern\":\"^\\\\t$\"}",
-        "ECMA 262 regex converts \\t to horizontal tab")?
-    // pattern
-    refuse("{\"type\":\"string\",\"pattern\":\"^\\\\cC$\"}",
-        "ECMA 262 regex escapes control codes with \\c and upper letter")?
-    // pattern
-    refuse("{\"type\":\"string\",\"pattern\":\"^\\\\cc$\"}",
-        "ECMA 262 regex escapes control codes with \\c and lower letter")?
-    // pattern
-    refuse("{\"type\":\"string\",\"pattern\":\"^\\\\d$\"}",
-        "ECMA 262 \\d matches ascii digits only")?
-    // pattern
-    refuse("{\"type\":\"string\",\"pattern\":\"^\\\\D$\"}",
-        "ECMA 262 \\D matches everything but ascii digits")?
-    // pattern
-    refuse("{\"type\":\"string\",\"pattern\":\"^\\\\w$\"}",
-        "ECMA 262 \\w matches ascii letters only")?
-    // pattern
-    refuse("{\"type\":\"string\",\"pattern\":\"^\\\\W$\"}",
-        "ECMA 262 \\W matches everything but ascii letters")?
-    // pattern
-    refuse("{\"type\":\"string\",\"pattern\":\"^\\\\s$\"}", "ECMA 262 \\s matches whitespace")?
-    // pattern
-    refuse("{\"type\":\"string\",\"pattern\":\"^\\\\S$\"}",
-        "ECMA 262 \\S matches everything but whitespace")?
-    // pattern
+    expect("{\"type\":\"string\",\"pattern\":\"^abc$\"}", "\"abc\\\\n\"", false,
+        "ECMA 262 regex $ does not match trailing newline: matches in Python, but not in ECMA 262")?
+    expect("{\"type\":\"string\",\"pattern\":\"^abc$\"}", "\"abc\"", true,
+        "ECMA 262 regex $ does not match trailing newline: matches")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\t$\"}", "\"\\\\t\"", false,
+        "ECMA 262 regex converts \\t to horizontal tab: does not match")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\t$\"}", "\"\\t\"", true,
+        "ECMA 262 regex converts \\t to horizontal tab: matches")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\cC$\"}", "\"\\\\cC\"", false,
+        "ECMA 262 regex escapes control codes with \\c and upper letter: does not match")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\cC$\"}", "\"\\u0003\"", true,
+        "ECMA 262 regex escapes control codes with \\c and upper letter: matches")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\cc$\"}", "\"\\\\cc\"", false,
+        "ECMA 262 regex escapes control codes with \\c and lower letter: does not match")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\cc$\"}", "\"\\u0003\"", true,
+        "ECMA 262 regex escapes control codes with \\c and lower letter: matches")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\d$\"}", "\"0\"", true,
+        "ECMA 262 \\d matches ascii digits only: ASCII zero matches")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\d$\"}", "\"\\u07c0\"", false,
+        "ECMA 262 \\d matches ascii digits only: NKO DIGIT ZERO does not match (unlike e.g. Python)")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\d$\"}", "\"\\u07c0\"", false,
+        "ECMA 262 \\d matches ascii digits only: NKO DIGIT ZERO (as \\u escape) does not match")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\D$\"}", "\"0\"", false,
+        "ECMA 262 \\D matches everything but ascii digits: ASCII zero does not match")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\D$\"}", "\"\\u07c0\"", true,
+        "ECMA 262 \\D matches everything but ascii digits: NKO DIGIT ZERO matches (unlike e.g. Python)")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\D$\"}", "\"\\u07c0\"", true,
+        "ECMA 262 \\D matches everything but ascii digits: NKO DIGIT ZERO (as \\u escape) matches")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\w$\"}", "\"a\"", true,
+        "ECMA 262 \\w matches ascii letters only: ASCII 'a' matches")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\w$\"}", "\"\\u00e9\"", false,
+        "ECMA 262 \\w matches ascii letters only: latin-1 e-acute does not match (unlike e.g. Python)")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\W$\"}", "\"a\"", false,
+        "ECMA 262 \\W matches everything but ascii letters: ASCII 'a' does not match")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\W$\"}", "\"\\u00e9\"", true,
+        "ECMA 262 \\W matches everything but ascii letters: latin-1 e-acute matches (unlike e.g. Python)")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\s$\"}", "\" \"", true,
+        "ECMA 262 \\s matches whitespace: ASCII space matches")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\s$\"}", "\"\\t\"", true,
+        "ECMA 262 \\s matches whitespace: Character tabulation matches")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\s$\"}", "\"\\u000b\"", true,
+        "ECMA 262 \\s matches whitespace: Line tabulation matches")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\s$\"}", "\"\\f\"", true,
+        "ECMA 262 \\s matches whitespace: Form feed matches")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\s$\"}", "\"\\u00a0\"", true,
+        "ECMA 262 \\s matches whitespace: latin-1 non-breaking-space matches")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\s$\"}", "\"\\ufeff\"", true,
+        "ECMA 262 \\s matches whitespace: zero-width whitespace matches")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\s$\"}", "\"\\n\"", true,
+        "ECMA 262 \\s matches whitespace: line feed matches (line terminator)")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\s$\"}", "\"\\u2029\"", true,
+        "ECMA 262 \\s matches whitespace: paragraph separator matches (line terminator)")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\s$\"}", "\"\\u2003\"", true,
+        "ECMA 262 \\s matches whitespace: EM SPACE matches (Space_Separator)")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\s$\"}", "\"\\u0001\"", false,
+        "ECMA 262 \\s matches whitespace: Non-whitespace control does not match")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\s$\"}", "\"\\u2013\"", false,
+        "ECMA 262 \\s matches whitespace: Non-whitespace does not match")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\S$\"}", "\" \"", false,
+        "ECMA 262 \\S matches everything but whitespace: ASCII space does not match")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\S$\"}", "\"\\t\"", false,
+        "ECMA 262 \\S matches everything but whitespace: Character tabulation does not match")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\S$\"}", "\"\\u000b\"", false,
+        "ECMA 262 \\S matches everything but whitespace: Line tabulation does not match")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\S$\"}", "\"\\f\"", false,
+        "ECMA 262 \\S matches everything but whitespace: Form feed does not match")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\S$\"}", "\"\\u00a0\"", false,
+        "ECMA 262 \\S matches everything but whitespace: latin-1 non-breaking-space does not match")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\S$\"}", "\"\\ufeff\"", false,
+        "ECMA 262 \\S matches everything but whitespace: zero-width whitespace does not match")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\S$\"}", "\"\\n\"", false,
+        "ECMA 262 \\S matches everything but whitespace: line feed does not match (line terminator)")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\S$\"}", "\"\\u2029\"", false,
+        "ECMA 262 \\S matches everything but whitespace: paragraph separator does not match (line terminator)")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\S$\"}", "\"\\u2003\"", false,
+        "ECMA 262 \\S matches everything but whitespace: EM SPACE does not match (Space_Separator)")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\S$\"}", "\"\\u0001\"", true,
+        "ECMA 262 \\S matches everything but whitespace: Non-whitespace control matches")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\S$\"}", "\"\\u2013\"", true,
+        "ECMA 262 \\S matches everything but whitespace: Non-whitespace matches")?
+    // pattern: the Unicode property \p{Letter}, which hirsel.ai/regex has no data for
     refuse("{\"pattern\":\"\\\\p{Letter}cole\"}",
         "patterns always use unicode semantics with pattern")?
-    // pattern
-    refuse("{\"pattern\":\"\\\\wcole\"}",
-        "\\w in patterns matches [A-Za-z0-9_], not unicode letters")?
-    // pattern
-    refuse("{\"pattern\":\"[a-z]cole\"}", "pattern with ASCII ranges")?
-    // pattern
-    refuse("{\"pattern\":\"^\\\\d+$\"}", "\\d in pattern matches [0-9], not unicode digits")?
-    // pattern
-    refuse("{\"pattern\":\"^\\\\p{digit}+$\"}", "pattern with non-ASCII digits")?
+    expect("{\"pattern\":\"\\\\wcole\"}",
+        "\"Les hivers de mon enfance etaient des saisons longues, longues. Nous vivions en trois lieux: l'ecole, l'eglise et la patinoire; mais la vraie vie etait sur la patinoire.\"",
+        true,
+        "\\w in patterns matches [A-Za-z0-9_], not unicode letters: ascii character in json string")?
+    expect("{\"pattern\":\"\\\\wcole\"}",
+        "\"Les hivers de mon enfance \\u00e9taient des saisons longues, longues. Nous vivions en trois lieux: l'\\u00e9cole, l'\\u00e9glise et la patinoire; mais la vraie vie \\u00e9tait sur la patinoire.\"",
+        false,
+        "\\w in patterns matches [A-Za-z0-9_], not unicode letters: literal unicode character in json string")?
+    expect("{\"pattern\":\"\\\\wcole\"}",
+        "\"Les hivers de mon enfance \\u00e9taient des saisons longues, longues. Nous vivions en trois lieux: l'\\u00e9cole, l'\\u00e9glise et la patinoire; mais la vraie vie \\u00e9tait sur la patinoire.\"",
+        false,
+        "\\w in patterns matches [A-Za-z0-9_], not unicode letters: unicode character in hex format in string")?
+    expect("{\"pattern\":\"\\\\wcole\"}",
+        "\"LES HIVERS DE MON ENFANCE \\u00c9TAIENT DES SAISONS LONGUES, LONGUES. NOUS VIVIONS EN TROIS LIEUX: L'\\u00c9COLE, L'\\u00c9GLISE ET LA PATINOIRE; MAIS LA VRAIE VIE \\u00c9TAIT SUR LA PATINOIRE.\"",
+        false,
+        "\\w in patterns matches [A-Za-z0-9_], not unicode letters: unicode matching is case-sensitive")?
+    expect("{\"pattern\":\"[a-z]cole\"}",
+        "\"Les hivers de mon enfance \\u00e9taient des saisons longues, longues. Nous vivions en trois lieux: l'\\u00e9cole, l'\\u00e9glise et la patinoire; mais la vraie vie \\u00e9tait sur la patinoire.\"",
+        false, "pattern with ASCII ranges: literal unicode character in json string")?
+    expect("{\"pattern\":\"[a-z]cole\"}",
+        "\"Les hivers de mon enfance \\u00e9taient des saisons longues, longues. Nous vivions en trois lieux: l'\\u00e9cole, l'\\u00e9glise et la patinoire; mais la vraie vie \\u00e9tait sur la patinoire.\"",
+        false, "pattern with ASCII ranges: unicode character in hex format in string")?
+    expect("{\"pattern\":\"[a-z]cole\"}",
+        "\"Les hivers de mon enfance etaient des saisons longues, longues. Nous vivions en trois lieux: l'ecole, l'eglise et la patinoire; mais la vraie vie etait sur la patinoire.\"",
+        true, "pattern with ASCII ranges: ascii characters match")?
+    expect("{\"pattern\":\"^\\\\d+$\"}", "\"42\"", true,
+        "\\d in pattern matches [0-9], not unicode digits: ascii digits")?
+    expect("{\"pattern\":\"^\\\\d+$\"}", "\"-%#\"", false,
+        "\\d in pattern matches [0-9], not unicode digits: ascii non-digits")?
+    expect("{\"pattern\":\"^\\\\d+$\"}", "\"\\u09ea\\u09e8\"", false,
+        "\\d in pattern matches [0-9], not unicode digits: non-ascii digits (BENGALI DIGIT FOUR, BENGALI DIGIT TWO)")?
+    expect("{\"pattern\":\"^\\\\p{digit}+$\"}", "\"42\"", true,
+        "pattern with non-ASCII digits: ascii digits")?
+    expect("{\"pattern\":\"^\\\\p{digit}+$\"}", "\"-%#\"", false,
+        "pattern with non-ASCII digits: ascii non-digits")?
+    expect("{\"pattern\":\"^\\\\p{digit}+$\"}", "\"\\u09ea\\u09e8\"", true,
+        "pattern with non-ASCII digits: non-ascii digits (BENGALI DIGIT FOUR, BENGALI DIGIT TWO)")?
     // patternProperties
     refuse(
         "{\"type\":\"object\",\"patternProperties\":{\"\\\\p{Letter}cole\":{}},\"additionalProperties\":false}",
@@ -1778,8 +1900,20 @@ fn suite_optional_format_assertion() -> Result[(), String] {
 
 @test
 fn suite_optional_non_bmp_regex() -> Result[(), String] {
-    // pattern
-    refuse("{\"pattern\":\"^\\ud83d\\udc32*$\"}", "Proper UTF-16 surrogate pair handling: pattern")?
+    expect("{\"pattern\":\"^\\ud83d\\udc32*$\"}", "\"\"", true,
+        "Proper UTF-16 surrogate pair handling: pattern: matches empty")?
+    expect("{\"pattern\":\"^\\ud83d\\udc32*$\"}", "\"\\ud83d\\udc32\"", true,
+        "Proper UTF-16 surrogate pair handling: pattern: matches single")?
+    expect("{\"pattern\":\"^\\ud83d\\udc32*$\"}", "\"\\ud83d\\udc32\\ud83d\\udc32\"", true,
+        "Proper UTF-16 surrogate pair handling: pattern: matches two")?
+    expect("{\"pattern\":\"^\\ud83d\\udc32*$\"}", "\"\\ud83d\\udc09\"", false,
+        "Proper UTF-16 surrogate pair handling: pattern: doesn't match one")?
+    expect("{\"pattern\":\"^\\ud83d\\udc32*$\"}", "\"\\ud83d\\udc09\\ud83d\\udc09\"", false,
+        "Proper UTF-16 surrogate pair handling: pattern: doesn't match two")?
+    expect("{\"pattern\":\"^\\ud83d\\udc32*$\"}", "\"D\"", false,
+        "Proper UTF-16 surrogate pair handling: pattern: doesn't match one ASCII")?
+    expect("{\"pattern\":\"^\\ud83d\\udc32*$\"}", "\"DD\"", false,
+        "Proper UTF-16 surrogate pair handling: pattern: doesn't match two ASCII")?
     // patternProperties
     refuse("{\"patternProperties\":{\"^\\ud83d\\udc32*$\":{\"type\":\"integer\"}}}",
         "Proper UTF-16 surrogate pair handling: patternProperties")?
@@ -1824,14 +1958,22 @@ fn suite_optional_non_schemas() -> Result[(), String] {
 
 @test
 fn suite_pattern() -> Result[(), String] {
-    // pattern
-    refuse("{\"pattern\":\"^a*$\"}", "pattern validation")?
-    // pattern
-    refuse("{\"pattern\":\"a+\"}", "pattern is not anchored")?
-    // pattern
+    expect("{\"pattern\":\"^a*$\"}", "\"aaa\"", true,
+        "pattern validation: a matching pattern is valid")?
+    expect("{\"pattern\":\"^a*$\"}", "\"abc\"", false,
+        "pattern validation: a non-matching pattern is invalid")?
+    expect("{\"pattern\":\"^a*$\"}", "true", true, "pattern validation: ignores booleans")?
+    expect("{\"pattern\":\"^a*$\"}", "123", true, "pattern validation: ignores integers")?
+    expect("{\"pattern\":\"^a*$\"}", "1.0", true, "pattern validation: ignores floats")?
+    expect("{\"pattern\":\"^a*$\"}", "{}", true, "pattern validation: ignores objects")?
+    expect("{\"pattern\":\"^a*$\"}", "[]", true, "pattern validation: ignores arrays")?
+    expect("{\"pattern\":\"^a*$\"}", "null", true, "pattern validation: ignores null")?
+    expect("{\"pattern\":\"a+\"}", "\"xxaayy\"", true,
+        "pattern is not anchored: matches a substring")?
+    // pattern: the Unicode property \p{Letter}, which hirsel.ai/regex has no data for
     refuse("{\"type\":\"string\",\"pattern\":\"^\\\\p{Letter}+$\"}",
         "pattern with Unicode property escape requires unicode mode")?
-    // pattern
+    // pattern: the Unicode property \p{Letter}, which hirsel.ai/regex has no data for
     refuse("{\"type\":\"string\",\"pattern\":\"^\\\\p{Letter}+$\"}",
         "pattern with Unicode property escape")?
     Ok(())
