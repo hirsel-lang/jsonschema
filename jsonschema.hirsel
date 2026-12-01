@@ -1,0 +1,1037 @@
+// hirsel.ai/jsonschema: a bounded JSON Schema 2020-12 validator. DESIGN.md states the
+// rules JS-1 to JS-9 that the comments here cite.
+const MAX_DEPTH: u64 = 64
+
+const DEFAULT_WORK: u64 = 1000000
+
+const U64_MAX: u64 = 18446744073709551615
+
+// Bytes of string that one work unit pays for (JS-2).
+const STRING_UNIT: u64 = 256
+
+const T_NULL: u8 = 1
+
+const T_BOOLEAN: u8 = 2
+
+const T_OBJECT: u8 = 4
+
+const T_ARRAY: u8 = 8
+
+const T_NUMBER: u8 = 16
+
+const T_STRING: u8 = 32
+
+const T_INTEGER: u8 = 64
+
+const KIND_OBJECT: u8 = 0
+
+const KIND_TRUE: u8 = 1
+
+const KIND_FALSE: u8 = 2
+
+/// JS-2. The limits of one schema. `depth` above 64 is read as 64.
+pub type Bounds {
+    depth: u64,
+    work: u64,
+}
+
+/// JS-8. An error in the schema document. `path` is a JSON Pointer into it.
+pub type Invalid {
+    path: String,
+    reason: String,
+}
+
+/// JS-2. The bound a check reached.
+pub type Bound: key = Depth | Work
+
+/// JS-8. Why a check did not accept a value. `Violation.path` is a JSON Pointer into the
+/// instance. `Exceeded` is not a verdict on the value.
+pub type Failure = Violation(path: String, reason: String) | Exceeded(Bound)
+
+// An exact decimal: digits without leading or trailing zeros, times ten to the `scale`.
+// `top` is the power of ten just above the first digit. Zero has no digits.
+type Decimal: shareable + send {
+    negative: bool,
+    digits: Bytes,
+    scale: i64,
+    top: i64,
+}
+
+type Limit: shareable + send {
+    spelling: String,
+    value: Decimal,
+}
+
+type Pair: shareable + send {
+    key: String,
+    value: Value,
+}
+
+// An owned copy of a `const` or `enum` value from the schema document.
+type Value: shareable + send = VNull | VFalse | VTrue | VNum(Decimal) | VStr(String) | VArr(List[
+    Value]) | VObj(List[Pair])
+
+// One compiled subschema. Subschemas are named by their index in `Schema.nodes`.
+type Node: shareable + send {
+    kind: u8,
+    typed: bool,
+    types: u8,
+    constant: Option[Value],
+    choices: Option[List[Value]],
+    minimum: Option[Limit],
+    maximum: Option[Limit],
+    above: Option[Limit],
+    below: Option[Limit],
+    min_length: Option[u64],
+    max_length: Option[u64],
+    format: Option[String],
+    min_items: Option[u64],
+    max_items: Option[u64],
+    prefix: List[u64],
+    items: Option[u64],
+    required: List[String],
+    has_properties: bool,
+    properties: Map[String, u64],
+    additional: Option[u64],
+    target: Option[u64],
+    all_of: List[u64],
+    any_of: List[u64],
+    one_of: List[u64],
+    negated: Option[u64],
+}
+
+/// JS-1. A compiled schema. It owns its tables and borrows nothing from the document.
+pub opaque type Schema: shareable + send {
+    nodes: List[Node],
+    depth: u64,
+    work: u64,
+}
+
+type Pending {
+    node: u64,
+    target: String,
+    path: String,
+}
+
+type Compiler {
+    nodes: List[Node],
+    places: Map[String, u64],
+    pending: List[Pending],
+    path: String,
+    depth: u64,
+}
+
+type Scan = Clean | Flaw(String) | Tired
+
+type Stop = Failed | Spent(Bound)
+
+type Run {
+    path: String,
+    left: u64,
+    quiet: u64,
+    reason: String,
+}
+
+/// JS-2. Depth 64 and one million work units.
+pub fn defaults() -> Bounds {
+    Bounds(depth: MAX_DEPTH, work: DEFAULT_WORK)
+}
+
+fn byte_at(s: String, i: u64) -> u8 {
+    string.as_bytes(s)[i]
+}
+
+// JS-7. Whether the exponent of a JSON number has at most nine significant digits.
+fn exponent_fits(s: String) -> bool {
+    let size = string.byte_len(s)
+    let mut i: u64 = 0
+    while i < size && byte_at(s, i) != b'e' && byte_at(s, i) != b'E' {
+        i += 1
+    }
+    if i == size {
+        return true
+    }
+    i += 1
+    if byte_at(s, i) == b'-' || byte_at(s, i) == b'+' {
+        i += 1
+    }
+    while i < size && byte_at(s, i) == b'0' {
+        i += 1
+    }
+    size - i <= 9
+}
+
+// JS-7. Reads a JSON number whose exponent fits.
+fn to_decimal(s: String) -> Decimal {
+    let size = string.byte_len(s)
+    let mut digits: Bytes = list.new()
+    let minus = byte_at(s, 0) == b'-'
+    let mut i: u64 = if minus {
+        1
+    } else {
+        0
+    }
+    let mut fractional = false
+    let mut scale: i64 = 0
+    while i < size && byte_at(s, i) != b'e' && byte_at(s, i) != b'E' {
+        let byte = byte_at(s, i)
+        if byte == b'.' {
+            fractional = true
+        } else {
+            if fractional {
+                scale -= 1
+            }
+            if byte != b'0' || list.len(digits) != 0 {
+                list.push(mut digits, byte)
+            }
+        }
+        i += 1
+    }
+    while list.len(digits) != 0 && digits[list.len(digits) - 1] == b'0' {
+        let _ = list.pop(mut digits)
+        scale += 1
+    }
+    if list.len(digits) == 0 {
+        return Decimal(negative: false, digits: take digits, scale: 0, top: 0)
+    }
+    if i < size {
+        i += 1
+        let mut sign: i64 = 1
+        if byte_at(s, i) == b'-' {
+            sign = -1
+            i += 1
+        } else if byte_at(s, i) == b'+' {
+            i += 1
+        }
+        let mut exponent: i64 = 0
+        while i < size {
+            exponent = exponent * 10 + int.widen(byte_at(s, i) - b'0')
+            i += 1
+        }
+        scale += sign * exponent
+    }
+    let mut top: i64 = scale
+    let mut k: u64 = 0
+    while k < list.len(digits) {
+        top += 1
+        k += 1
+    }
+    Decimal(negative: minus, digits: take digits, scale, top)
+}
+
+// JS-7. Exact order of two decimals.
+fn compare(a: Decimal, b: Decimal) -> Order {
+    if a.negative != b.negative {
+        return if a.negative {
+            Less
+        } else {
+            Greater
+        }
+    }
+    let a_zero = list.len(a.digits) == 0
+    let b_zero = list.len(b.digits) == 0
+    let size: Order = if a_zero || b_zero {
+        if a_zero && b_zero {
+            Equal
+        } else if a_zero {
+            Less
+        } else {
+            Greater
+        }
+    } else if a.top != b.top {
+        if a.top < b.top {
+            Less
+        } else {
+            Greater
+        }
+    } else {
+        list.compare_bytes(a.digits, b.digits)
+    }
+    if a.negative {
+        std.order.reverse(size)
+    } else {
+        size
+    }
+}
+
+// JS-7. A limit as a count: `None` unless the decimal is a non-negative integer. A value
+// above 2^64 - 1 is read as 2^64 - 1.
+fn to_count(d: Decimal) -> Option[u64] {
+    if d.negative || d.scale < 0 {
+        return None
+    }
+    if d.top > 20 {
+        return Some(U64_MAX)
+    }
+    let mut total: u64 = 0
+    for digit in d.digits {
+        let unit: u64 = int.widen(digit - b'0')
+        if total > (U64_MAX - unit) / 10 {
+            return Some(U64_MAX)
+        }
+        total = total * 10 + unit
+    }
+    let mut k: i64 = 0
+    while k < d.scale {
+        if total > U64_MAX / 10 {
+            return Some(U64_MAX)
+        }
+        total *= 10
+        k += 1
+    }
+    Some(total)
+}
+
+fn push_index(mut path: String, i: u64) {
+    string.push(mut path, "/")
+    string.push_u64(mut path, i)
+}
+
+// JS-7. Finds the first value that cannot be judged and leaves its pointer in `path`.
+// Each value costs one unit of `left`.
+fn scan(x: std.json.Json, mut path: String, mut left: u64) -> Scan {
+    if left == 0 {
+        return Tired
+    }
+    left -= 1
+    match x {
+        Num(n) => if exponent_fits(text.as_string(n)) {
+            Clean
+        } else {
+            Flaw("the number's exponent has more than nine digits")
+        },
+        Arr(xs) => {
+            let mut i: u64 = 0
+            for v in xs {
+                let base = string.byte_len(path)
+                push_index(mut path, i)
+                let inner = scan(v, mut path, mut left)
+                match take inner {
+                    Clean => {},
+                    Flaw(take why) => return Flaw(take why),
+                    Tired => return Tired,
+                }
+                string.truncate(mut path, base)
+                i += 1
+            }
+            Clean
+        },
+        Obj(ms) => {
+            if std.json.has_duplicates(std.json.index(ms)) {
+                return Flaw("the object has two members with the same name")
+            }
+            for m in ms {
+                let base = string.byte_len(path)
+                std.json_schema.pointer_token(mut path, text.as_string(m.key))
+                let inner = scan(m.value, mut path, mut left)
+                match take inner {
+                    Clean => {},
+                    Flaw(take why) => return Flaw(take why),
+                    Tired => return Tired,
+                }
+                string.truncate(mut path, base)
+            }
+            Clean
+        },
+        _ => Clean,
+    }
+}
+
+fn own_value(x: std.json.Json) -> Value {
+    match x {
+        Null => VNull,
+        False => VFalse,
+        True => VTrue,
+        Num(n) => VNum(to_decimal(text.as_string(n))),
+        Str(s) => VStr(string.from(text.as_string(s))),
+        Arr(xs) => {
+            let mut out: List[Value] = list.new()
+            for v in xs {
+                list.push(mut out, own_value(v))
+            }
+            VArr(take out)
+        },
+        Obj(ms) => {
+            let mut out: List[Pair] = list.new()
+            for m in ms {
+                list.push(mut out, Pair(key: string.from(text.as_string(m.key)), value: own_value(
+                    m.value)))
+            }
+            VObj(take out)
+        },
+    }
+}
+
+fn blank() -> Node {
+    Node(
+        kind: KIND_OBJECT,
+        typed: false,
+        types: 0,
+        constant: None,
+        choices: None,
+        minimum: None,
+        maximum: None,
+        above: None,
+        below: None,
+        min_length: None,
+        max_length: None,
+        format: None,
+        min_items: None,
+        max_items: None,
+        prefix: list.new(),
+        items: None,
+        required: list.new(),
+        has_properties: false,
+        properties: map.new(),
+        additional: None,
+        target: None,
+        all_of: list.new(),
+        any_of: list.new(),
+        one_of: list.new(),
+        negated: None,
+    )
+}
+
+fn bad(c: Compiler, reason: String) -> Invalid {
+    Invalid(path: string.from(c.path), reason: string.from(reason))
+}
+
+fn type_bit(name: String) -> u8 {
+    if name == "null" {
+        T_NULL
+    } else if name == "boolean" {
+        T_BOOLEAN
+    } else if name == "object" {
+        T_OBJECT
+    } else if name == "array" {
+        T_ARRAY
+    } else if name == "number" {
+        T_NUMBER
+    } else if name == "string" {
+        T_STRING
+    } else if name == "integer" {
+        T_INTEGER
+    } else {
+        0
+    }
+}
+
+fn type_name(x: std.json.Json, c: Compiler) -> Result[u8, Invalid] {
+    let Str(name) = x else {
+        return Error(bad(c, "a type name must be a string"))
+    }
+    let bit = type_bit(text.as_string(name))
+    if bit == 0 {
+        return Error(bad(c, "`\(text.as_string(name))` is not a type name"))
+    }
+    Ok(bit)
+}
+
+fn limit(x: std.json.Json, c: Compiler) -> Result[Option[Limit], Invalid] {
+    let Num(n) = x else {
+        return Error(bad(c, "the value must be a number"))
+    }
+    Ok(Some(Limit(spelling: string.from(text.as_string(n)), value: to_decimal(text.as_string(n)))))
+}
+
+fn count(x: std.json.Json, c: Compiler) -> Result[Option[u64], Invalid] {
+    if let Num(n) = x {
+        if let Some(total) = to_count(to_decimal(text.as_string(n))) {
+            return Ok(Some(total))
+        }
+    }
+    Error(bad(c, "the value must be a non-negative integer"))
+}
+
+// A non-empty array of schemas (JS-3).
+fn schemas(x: std.json.Json, mut c: Compiler, level: u64) -> Result[List[u64], Invalid] {
+    let Arr(xs) = x else {
+        return Error(bad(c, "the value must be an array of schemas"))
+    }
+    if seq.len(xs) == 0 {
+        return Error(bad(c, "the array must hold at least one schema"))
+    }
+    let mut out: List[u64] = list.new()
+    let mut i: u64 = 0
+    for v in xs {
+        let base = string.byte_len(c.path)
+        push_index(mut c.path, i)
+        list.push(mut out, build(v, mut c, level + 1)?)
+        string.truncate(mut c.path, base)
+        i += 1
+    }
+    Ok(take out)
+}
+
+fn hex(byte: u8) -> Option[u8] {
+    if byte >= b'0' && byte <= b'9' {
+        Some(byte - b'0')
+    } else if byte >= b'a' && byte <= b'f' {
+        Some(byte - b'a' + 10)
+    } else if byte >= b'A' && byte <= b'F' {
+        Some(byte - b'A' + 10)
+    } else {
+        None
+    }
+}
+
+// JS-5. The JSON Pointer a `$ref` names inside this document.
+fn pointer(reference: String, c: Compiler) -> Result[String, Invalid] {
+    let size = string.byte_len(reference)
+    if size == 0 || byte_at(reference, 0) != b'#' {
+        return Error(bad(c,
+            "`$ref` names another document; only references that start with `#` are supported"))
+    }
+    let mut out: Bytes = list.new()
+    let mut i: u64 = 1
+    while i < size {
+        let byte = byte_at(reference, i)
+        if byte != b'%' {
+            list.push(mut out, byte)
+            i += 1
+        } else {
+            if i + 2 >= size {
+                return Error(bad(c, "`$ref` has a malformed percent escape"))
+            }
+            let Some(high) = hex(byte_at(reference, i + 1)) else {
+                return Error(bad(c, "`$ref` has a malformed percent escape"))
+            }
+            let Some(low) = hex(byte_at(reference, i + 2)) else {
+                return Error(bad(c, "`$ref` has a malformed percent escape"))
+            }
+            list.push(mut out, high * 16 + low)
+            i += 3
+        }
+    }
+    match string.from_utf8(take out) {
+        Ok(take decoded) => Ok(take decoded),
+        Error(_) => Error(bad(c, "`$ref` has a percent escape that is not UTF-8")),
+    }
+}
+
+fn ignored(k: String) -> bool {
+    k == "title" || k == "description" || k == "$comment" || k == "default" || k == "examples" ||
+        k == "deprecated" || k == "readOnly" || k == "writeOnly"
+}
+
+// JS-3, JS-4. Compiles one member of a schema object into `node`.
+fn keyword(k: String, v: std.json.Json, mut node: Node, mut c: Compiler, here: u64, level: u64) ->
+    Result[(), Invalid] {
+    if k == "type" {
+        node.typed = true
+        if let Arr(names) = v {
+            for name in names {
+                node.types = node.types | type_name(name, c)?
+            }
+        } else {
+            node.types = type_name(v, c)?
+        }
+    } else if k == "const" {
+        node.constant = Some(own_value(v))
+    } else if k == "enum" {
+        let Arr(xs) = v else {
+            return Error(bad(c, "the value must be an array"))
+        }
+        let mut out: List[Value] = list.new()
+        for x in xs {
+            list.push(mut out, own_value(x))
+        }
+        node.choices = Some(take out)
+    } else if k == "minimum" {
+        node.minimum = limit(v, c)?
+    } else if k == "maximum" {
+        node.maximum = limit(v, c)?
+    } else if k == "exclusiveMinimum" {
+        node.above = limit(v, c)?
+    } else if k == "exclusiveMaximum" {
+        node.below = limit(v, c)?
+    } else if k == "minLength" {
+        node.min_length = count(v, c)?
+    } else if k == "maxLength" {
+        node.max_length = count(v, c)?
+    } else if k == "minItems" {
+        node.min_items = count(v, c)?
+    } else if k == "maxItems" {
+        node.max_items = count(v, c)?
+    } else if k == "format" {
+        let Str(name) = v else {
+            return Error(bad(c, "the value must be a string"))
+        }
+        node.format = Some(string.from(text.as_string(name)))
+    } else if k == "prefixItems" {
+        node.prefix = schemas(v, mut c, level)?
+    } else if k == "allOf" {
+        node.all_of = schemas(v, mut c, level)?
+    } else if k == "anyOf" {
+        node.any_of = schemas(v, mut c, level)?
+    } else if k == "oneOf" {
+        node.one_of = schemas(v, mut c, level)?
+    } else if k == "items" {
+        node.items = Some(build(v, mut c, level + 1)?)
+    } else if k == "additionalProperties" {
+        node.additional = Some(build(v, mut c, level + 1)?)
+    } else if k == "not" {
+        node.negated = Some(build(v, mut c, level + 1)?)
+    } else if k == "required" {
+        let Arr(names) = v else {
+            return Error(bad(c, "the value must be an array of strings"))
+        }
+        for name in names {
+            let Str(text_name) = name else {
+                return Error(bad(c, "the value must be an array of strings"))
+            }
+            list.push(mut node.required, string.from(text.as_string(text_name)))
+        }
+    } else if k == "properties" || k == "$defs" || k == "definitions" {
+        let Obj(ms) = v else {
+            return Error(bad(c, "the value must be an object whose values are schemas"))
+        }
+        for m in ms {
+            let base = string.byte_len(c.path)
+            std.json_schema.pointer_token(mut c.path, text.as_string(m.key))
+            let child = build(m.value, mut c, level + 1)?
+            string.truncate(mut c.path, base)
+            if k == "properties" {
+                map.insert(mut node.properties, string.from(text.as_string(m.key)), child)
+            }
+        }
+        if k == "properties" {
+            node.has_properties = true
+        }
+    } else if k == "$ref" {
+        let Str(reference) = v else {
+            return Error(bad(c, "the value must be a string"))
+        }
+        let target = pointer(text.as_string(reference), c)?
+        list.push(mut c.pending, Pending(node: here, target: take target, path: string.from(
+            c.path)))
+    } else if k == "$schema" {
+        if level != 1 {
+            return Error(bad(c, "`$schema` is supported at the root only"))
+        }
+        let Str(dialect) = v else {
+            return Error(bad(c, "the value must be a string"))
+        }
+        if text.as_string(dialect) != "https://json-schema.org/draft/2020-12/schema" {
+            return Error(bad(c,
+                "only the dialect https://json-schema.org/draft/2020-12/schema is supported"))
+        }
+    } else if k == "$id" {
+        if level != 1 {
+            return Error(bad(c, "`$id` is supported at the root only"))
+        }
+        let Str(id) = v else {
+            return Error(bad(c, "the value must be a string"))
+        }
+        if let Some(_) = std.string.find(text.as_string(id), 0, "#") {
+            return Error(bad(c, "`$id` must not have a fragment"))
+        }
+    } else if !ignored(k) {
+        return Error(bad(c, "the keyword `\(k)` is not supported"))
+    }
+    Ok(())
+}
+
+// Compiles the subschema at `c.path` and returns its index.
+fn build(x: std.json.Json, mut c: Compiler, level: u64) -> Result[u64, Invalid] {
+    if level > c.depth {
+        return Error(bad(c, "the schema nests deeper than the depth bound of \(c.depth)"))
+    }
+    let here = list.len(c.nodes)
+    list.push(mut c.nodes, blank())
+    map.insert(mut c.places, string.from(c.path), here)
+    let mut node = blank()
+    match x {
+        True => {
+            node.kind = KIND_TRUE
+        },
+        False => {
+            node.kind = KIND_FALSE
+        },
+        Obj(ms) => {
+            for m in ms {
+                let base = string.byte_len(c.path)
+                std.json_schema.pointer_token(mut c.path, text.as_string(m.key))
+                keyword(text.as_string(m.key), m.value, mut node, mut c, here, level)?
+                string.truncate(mut c.path, base)
+            }
+        },
+        _ => return Error(bad(c, "a schema must be an object or a boolean")),
+    }
+    let _ = list.set(mut c.nodes, here, take node)
+    Ok(here)
+}
+
+/// JS-1. Checks a whole schema document once and compiles it. The result is `Invalid` for
+/// every document JS-3 to JS-5 do not fully support.
+pub fn compile(schema: std.json.Json, bounds: Bounds) -> Result[Schema, Invalid] {
+    let depth = if bounds.depth > MAX_DEPTH {
+        MAX_DEPTH
+    } else {
+        bounds.depth
+    }
+    let mut c = Compiler(nodes: list.new(), places: map.new(), pending: list.new(),
+        path: string.new(), depth)
+    let mut unlimited: u64 = U64_MAX
+    let found = scan(schema, mut c.path, mut unlimited)
+    match take found {
+        Flaw(take why) => return Error(Invalid(path: string.from(c.path), reason: take why)),
+        _ => {},
+    }
+    let _ = build(schema, mut c, 1)?
+    let mut i: u64 = 0
+    while i < list.len(c.pending) {
+        let Some(target) = option.copied(map.get(c.places, c.pending[i].target)) else {
+            return Error(Invalid(
+                path: string.from(c.pending[i].path),
+                reason: "`$ref` does not name a subschema of this document",
+            ))
+        }
+        let at = c.pending[i].node
+        c.nodes[at].target = Some(target)
+        i += 1
+    }
+    Ok(Schema(nodes: replace(mut c.nodes, list.new()), depth, work: bounds.work))
+}
+
+fn spend(mut run: Run, units: u64) -> Result[(), Stop] {
+    if run.left < units {
+        run.left = 0
+        return Error(Spent(Work))
+    }
+    run.left -= units
+    Ok(())
+}
+
+// Records the first violation at the current path, unless a branch is being tried.
+fn fails(mut run: Run, reason: String) -> Result[(), Stop] {
+    if run.quiet == 0 {
+        run.reason = string.from(reason)
+    }
+    Error(Failed)
+}
+
+// JS-7. Whether a compiled `const` or `enum` value equals an instance value.
+fn equal(v: Value, x: std.json.Json, mut run: Run) -> Result[bool, Stop] {
+    spend(mut run, 1)?
+    match (view v, view x) {
+        (VNull, Null) => Ok(true),
+        (VFalse, False) => Ok(true),
+        (VTrue, True) => Ok(true),
+        (VNum(d), Num(n)) => Ok(compare(d, to_decimal(text.as_string(n))) == Equal),
+        (VStr(a), Str(b)) => {
+            spend(mut run, string.byte_len(a) / STRING_UNIT)?
+            Ok(a == text.as_string(b))
+        },
+        (VArr(vs), Arr(xs)) => {
+            if list.len(vs) != seq.len(xs) {
+                return Ok(false)
+            }
+            let mut i: u64 = 0
+            for item in xs {
+                if !equal(vs[i], item, mut run)? {
+                    return Ok(false)
+                }
+                i += 1
+            }
+            Ok(true)
+        },
+        (VObj(ps), Obj(ms)) => {
+            if list.len(ps) != seq.len(ms) {
+                return Ok(false)
+            }
+            spend(mut run, seq.len(ms))?
+            let lookup = std.json.index(ms)
+            for p in ps {
+                let Some(member) = std.json.get(lookup, p.key) else {
+                    return Ok(false)
+                }
+                if !equal(p.value, member, mut run)? {
+                    return Ok(false)
+                }
+            }
+            Ok(true)
+        },
+        _ => Ok(false),
+    }
+}
+
+fn has_type(mask: u8, x: std.json.Json) -> bool {
+    match x {
+        Null => mask & T_NULL != 0,
+        False => mask & T_BOOLEAN != 0,
+        True => mask & T_BOOLEAN != 0,
+        Obj(_) => mask & T_OBJECT != 0,
+        Arr(_) => mask & T_ARRAY != 0,
+        Str(_) => mask & T_STRING != 0,
+        Num(n) => mask & T_NUMBER != 0 || mask & T_INTEGER != 0 && to_decimal(text.as_string(
+            n)).scale >= 0,
+    }
+}
+
+fn type_word(mut out: String, mask: u8, bit: u8, word: String) {
+    if mask & bit != 0 {
+        if !std.string.ends_with(out, " ") {
+            string.push(mut out, " or ")
+        }
+        string.push(mut out, word)
+    }
+}
+
+fn type_reason(mask: u8) -> String {
+    if mask == 0 {
+        return "the schema allows no type"
+    }
+    let mut out: String = string.from("the value is not of type ")
+    type_word(mut out, mask, T_NULL, "null")
+    type_word(mut out, mask, T_BOOLEAN, "boolean")
+    type_word(mut out, mask, T_OBJECT, "object")
+    type_word(mut out, mask, T_ARRAY, "array")
+    type_word(mut out, mask, T_NUMBER, "number")
+    type_word(mut out, mask, T_STRING, "string")
+    type_word(mut out, mask, T_INTEGER, "integer")
+    out
+}
+
+// Tries a branch of `anyOf`, `oneOf` or `not`. A bound still ends the whole check (JS-2).
+fn accepts(s: Schema, at: u64, x: std.json.Json, format: Option[scoped fn(String, String) -> bool],
+    mut run: Run, level: u64) -> Result[bool, Stop] {
+    let base = string.byte_len(run.path)
+    run.quiet += 1
+    let got = apply(s, at, x, format, mut run, level)
+    run.quiet -= 1
+    string.truncate(mut run.path, base)
+    match got {
+        Ok(_) => Ok(true),
+        Error(Failed) => Ok(false),
+        Error(Spent(which)) => Error(Spent(which)),
+    }
+}
+
+fn numbers(node: Node, spelling: String, mut run: Run) -> Result[(), Stop] {
+    let value = to_decimal(spelling)
+    if let Some(low) = node.minimum {
+        if compare(value, low.value) == Less {
+            return fails(mut run, "the number is below the minimum \(low.spelling)")
+        }
+    }
+    if let Some(high) = node.maximum {
+        if compare(value, high.value) == Greater {
+            return fails(mut run, "the number is above the maximum \(high.spelling)")
+        }
+    }
+    if let Some(floor) = node.above {
+        if compare(value, floor.value) != Greater {
+            return fails(mut run, "the number is not above the exclusive minimum \(floor.spelling)")
+        }
+    }
+    if let Some(ceiling) = node.below {
+        if compare(value, ceiling.value) != Less {
+            return fails(mut run,
+                "the number is not below the exclusive maximum \(ceiling.spelling)")
+        }
+    }
+    Ok(())
+}
+
+fn strings(node: Node, s: String, format: Option[scoped fn(String, String) -> bool],
+    mut run: Run) -> Result[(), Stop] {
+    if node.min_length != None || node.max_length != None {
+        spend(mut run, string.byte_len(s) / STRING_UNIT)?
+        let points = string.scalar_count(s)
+        if let Some(least) = node.min_length {
+            if points < least {
+                return fails(mut run, "the string has \(points) code points; minLength is \(least)")
+            }
+        }
+        if let Some(most) = node.max_length {
+            if points > most {
+                return fails(mut run, "the string has \(points) code points; maxLength is \(most)")
+            }
+        }
+    }
+    if let Some(name) = node.format {
+        if let Some(valid) = format {
+            if !valid(name, s) {
+                return fails(mut run, "the string is not a valid `\(name)`")
+            }
+        }
+    }
+    Ok(())
+}
+
+fn arrays(s: Schema, node: Node, x: std.json.Json, format: Option[scoped fn(String, String) ->
+    bool], mut run: Run, level: u64) -> Result[(), Stop] {
+    let Arr(xs) = x else {
+        return Ok(())
+    }
+    let size = seq.len(xs)
+    if let Some(least) = node.min_items {
+        if size < least {
+            return fails(mut run, "the array has \(size) items; minItems is \(least)")
+        }
+    }
+    if let Some(most) = node.max_items {
+        if size > most {
+            return fails(mut run, "the array has \(size) items; maxItems is \(most)")
+        }
+    }
+    let covered = list.len(node.prefix)
+    if covered == 0 && node.items == None {
+        return Ok(())
+    }
+    let mut i: u64 = 0
+    for item in xs {
+        let rule: Option[u64] = if i < covered {
+            Some(node.prefix[i])
+        } else {
+            node.items
+        }
+        let Some(at) = rule else {
+            return Ok(())
+        }
+        let base = string.byte_len(run.path)
+        push_index(mut run.path, i)
+        apply(s, at, item, format, mut run, level + 1)?
+        string.truncate(mut run.path, base)
+        i += 1
+    }
+    Ok(())
+}
+
+fn objects(s: Schema, node: Node, x: std.json.Json, format: Option[scoped fn(String, String) ->
+    bool], mut run: Run, level: u64) -> Result[(), Stop] {
+    let Obj(ms) = x else {
+        return Ok(())
+    }
+    if list.len(node.required) != 0 {
+        spend(mut run, seq.len(ms))?
+        let lookup = std.json.index(ms)
+        for name in node.required {
+            spend(mut run, 1)?
+            match std.json.get(lookup, name) {
+                Some(_) => {},
+                None => return fails(mut run, "the required member `\(name)` is missing"),
+            }
+        }
+    }
+    if !node.has_properties && node.additional == None {
+        return Ok(())
+    }
+    for m in ms {
+        spend(mut run, 1)?
+        let named: Option[u64] = option.copied(map.get(node.properties, text.as_string(m.key)))
+        let rule: Option[u64] = if named != None {
+            named
+        } else {
+            node.additional
+        }
+        if let Some(at) = rule {
+            let base = string.byte_len(run.path)
+            std.json_schema.pointer_token(mut run.path, text.as_string(m.key))
+            apply(s, at, m.value, format, mut run, level + 1)?
+            string.truncate(mut run.path, base)
+        }
+    }
+    Ok(())
+}
+
+// JS-8. Applies the keywords of one subschema in the fixed order.
+fn keywords(s: Schema, node: Node, x: std.json.Json, format: Option[scoped fn(String, String) ->
+    bool], mut run: Run, level: u64) -> Result[(), Stop] {
+    if node.kind == KIND_TRUE {
+        return Ok(())
+    }
+    if node.kind == KIND_FALSE {
+        return fails(mut run, "the schema accepts no value here")
+    }
+    if node.typed && !has_type(node.types, x) {
+        return fails(mut run, type_reason(node.types))
+    }
+    if let Some(wanted) = node.constant {
+        if !equal(wanted, x, mut run)? {
+            return fails(mut run, "the value is not the const value")
+        }
+    }
+    if let Some(choices) = node.choices {
+        let mut found = false
+        let mut i: u64 = 0
+        while i < list.len(choices) && !found {
+            found = equal(choices[i], x, mut run)?
+            i += 1
+        }
+        if !found {
+            return fails(mut run, "the value is not one of the enum values")
+        }
+    }
+    match x {
+        Num(n) => numbers(node, text.as_string(n), mut run)?,
+        Str(t) => strings(node, text.as_string(t), format, mut run)?,
+        Arr(_) => arrays(s, node, x, format, mut run, level)?,
+        Obj(_) => objects(s, node, x, format, mut run, level)?,
+        _ => {},
+    }
+    if let Some(target) = node.target {
+        apply(s, target, x, format, mut run, level + 1)?
+    }
+    for branch in node.all_of {
+        apply(s, branch, x, format, mut run, level + 1)?
+    }
+    if list.len(node.any_of) != 0 {
+        let mut found = false
+        let mut i: u64 = 0
+        while i < list.len(node.any_of) && !found {
+            found = accepts(s, node.any_of[i], x, format, mut run, level + 1)?
+            i += 1
+        }
+        if !found {
+            return fails(mut run, "no anyOf schema accepts the value")
+        }
+    }
+    if list.len(node.one_of) != 0 {
+        let mut matched: u64 = 0
+        for branch in node.one_of {
+            if accepts(s, branch, x, format, mut run, level + 1)? {
+                matched += 1
+            }
+        }
+        if matched != 1 {
+            return fails(mut run, "\(matched) oneOf schemas accept the value; exactly one must")
+        }
+    }
+    if let Some(refused) = node.negated {
+        if accepts(s, refused, x, format, mut run, level + 1)? {
+            return fails(mut run, "the `not` schema accepts the value")
+        }
+    }
+    Ok(())
+}
+
+// JS-2. One application of the subschema `at` to a value, at `level`.
+fn apply(s: Schema, at: u64, x: std.json.Json, format: Option[scoped fn(String, String) -> bool],
+    mut run: Run, level: u64) -> Result[(), Stop] {
+    if level > s.depth {
+        return Error(Spent(Depth))
+    }
+    spend(mut run, 1)?
+    keywords(s, s.nodes[at], x, format, mut run, level)
+}
+
+/// JS-1. Applies a compiled schema to one value and reports the first error (JS-8).
+/// `format` decides every `format` keyword; with `None` they accept every string (JS-6).
+pub fn check(schema: Schema, value: std.json.Json, format: Option[scoped fn(String, String) ->
+    bool]) -> Result[(), Failure] {
+    let mut run = Run(path: string.new(), left: schema.work, quiet: 0, reason: string.new())
+    let found = scan(value, mut run.path, mut run.left)
+    match take found {
+        Clean => {},
+        Flaw(take why) => return Error(Violation(path: string.from(run.path), reason: take why)),
+        Tired => return Error(Exceeded(Work)),
+    }
+    match apply(schema, 0, value, format, mut run, 1) {
+        Ok(_) => Ok(()),
+        Error(Failed) => Error(Violation(path: string.from(run.path), reason: string.from(
+            run.reason))),
+        Error(Spent(which)) => Error(Exceeded(which)),
+    }
+}

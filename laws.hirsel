@@ -1,0 +1,225 @@
+// Laws for hirsel.ai/jsonschema. The generated corpus.hirsel holds the cases of the
+// JSON-Schema-Test-Suite; the expectations here are derived by hand from DESIGN.md.
+type Got = Valid | Violated(String) | Spent(jsonschema.Bound) | Refused(String) | Unparsed
+
+fn run(schema: String, data: String, bounds: jsonschema.Bounds, format: Option[scoped fn(String,
+    String) -> bool]) -> Got {
+    region r {
+        let Ok(document) = std.json.parse(r, schema) else {
+            return Unparsed
+        }
+        let Ok(value) = std.json.parse(r, data) else {
+            return Unparsed
+        }
+        let compiled = match jsonschema.compile(document, bounds) {
+            Ok(take s) => s,
+            Error(invalid) => return Refused(string.from(invalid.path)),
+        }
+        match jsonschema.check(compiled, value, format) {
+            Ok(_) => Valid,
+            Error(Violation(path: path, reason: _)) => Violated(string.from(path)),
+            Error(Exceeded(which)) => Spent(which),
+        }
+    }
+}
+
+fn show(got: Got) -> String {
+    match got {
+        Valid => "valid",
+        Violated(path) => "a violation at `\(path)`",
+        Spent(Depth) => "the depth bound",
+        Spent(Work) => "the work bound",
+        Refused(path) => "an invalid schema at `\(path)`",
+        Unparsed => "JSON that std.json refuses",
+    }
+}
+
+// A suite test: the schema compiles and the value gets the suite's verdict.
+fn expect(schema: String, data: String, valid: bool, label: String) -> Result[(), String] {
+    let got = run(schema, data, jsonschema.defaults(), None)
+    let agrees = match got {
+        Valid => valid,
+        Violated(_) => !valid,
+        _ => false,
+    }
+    if agrees {
+        Ok(())
+    } else {
+        Error("\(label): got \(show(got))")
+    }
+}
+
+// A suite case whose schema uses a keyword JS-4 or JS-5 refuses.
+fn refuse(schema: String, label: String) -> Result[(), String] {
+    let got = run(schema, "null", jsonschema.defaults(), None)
+    match got {
+        Refused(_) => Ok(()),
+        _ => Error("\(label): got \(show(got)), not an invalid schema"),
+    }
+}
+
+fn want(got: Got, wanted: Got, label: String) -> Result[(), String] {
+    let same = match (view got, view wanted) {
+        (Valid, Valid) => true,
+        (Violated(a), Violated(b)) => a == b,
+        (Spent(a), Spent(b)) => a == b,
+        (Refused(a), Refused(b)) => a == b,
+        _ => false,
+    }
+    if same {
+        Ok(())
+    } else {
+        Error("\(label): got \(show(got)), want \(show(wanted))")
+    }
+}
+
+fn limits(depth: u64, work: u64) -> jsonschema.Bounds {
+    jsonschema.Bounds(depth, work)
+}
+
+/// JS-2. A `$ref` cycle that consumes no input stops at the depth bound. A recursive
+/// schema that consumes input needs one level for each `properties` and each `$ref`.
+@test
+fn js2_ref_cycle_stops_at_depth() -> Result[(), String] {
+    want(run("{\"$ref\":\"#\"}", "1", jsonschema.defaults(), None), Spent(Depth), "self reference")?
+    want(
+        run("{\"$defs\":{\"a\":{\"$ref\":\"#/$defs/b\"},\"b\":{\"$ref\":\"#/$defs/a\"}},\"$ref\":\"#/$defs/a\"}",
+            "1", jsonschema.defaults(), None),
+        Spent(Depth),
+        "two-step cycle",
+    )?
+    // Not even `not` turns the bound into a verdict.
+    want(run("{\"not\":{\"$ref\":\"#\"}}", "1", jsonschema.defaults(), None), Spent(Depth),
+        "cycle under not")?
+    // Levels: root 1, `next` 2, `$ref` 3, `next` 4, `$ref` 5.
+    let list_schema = "{\"properties\":{\"next\":{\"$ref\":\"#\"}}}"
+    let two_links = "{\"next\":{\"next\":{}}}"
+    want(run(list_schema, two_links, limits(5, 1000), None), Valid, "depth 5")?
+    want(run(list_schema, two_links, limits(4, 1000), None), Spent(Depth), "depth 4")
+}
+
+/// JS-2. Ten nested `oneOf` keywords with two branches each apply 2^11 - 1 schemas to the
+/// value. With the unit for the value itself that is 2048 units. Both innermost branches
+/// accept, so every level fails.
+@test
+fn js2_nested_one_of_stops_at_work() -> Result[(), String] {
+    let mut schema: String = string.from("true")
+    let mut level: u64 = 0
+    while level < 10 {
+        let next = "{\"oneOf\":[\(schema),\(schema)]}"
+        schema = next
+        level += 1
+    }
+    want(run(schema, "null", limits(64, 2048), None), Violated(""), "work 2048")?
+    want(run(schema, "null", limits(64, 2047), None), Spent(Work), "work 2047")?
+    // The value alone costs one unit for each of its six values: two arrays and four numbers.
+    want(run("true", "[1,[2,3],4]", limits(64, 6), None), Spent(Work),
+        "six values, no application")?
+    want(run("true", "[1,[2,3],4]", limits(64, 7), None), Valid, "six values and one application")
+}
+
+/// JS-5. A `$ref` that names another document is an invalid schema at the keyword.
+@test
+fn js5_external_ref_is_refused() -> Result[(), String] {
+    want(run("{\"$ref\":\"https://example.com/schema.json\"}", "1", jsonschema.defaults(), None),
+        Refused("/$ref"), "absolute URI")?
+    want(run("{\"properties\":{\"a\":{\"$ref\":\"other.json#/$defs/a\"}}}", "1",
+        jsonschema.defaults(), None), Refused("/properties/a/$ref"), "relative URI")?
+    want(
+        run("{\"$id\":\"https://example.com/root\",\"$ref\":\"https://example.com/root\"}", "1",
+            jsonschema.defaults(), None),
+        Refused("/$ref"),
+        "the root's own $id",
+    )?
+    want(run("{\"$ref\":\"#/enum/0\",\"enum\":[true]}", "1", jsonschema.defaults(), None), Refused(
+        "/$ref"), "pointer to a value that is not a schema")?
+    want(run("{\"$defs\":{\"a b\":{\"type\":\"null\"}},\"$ref\":\"#/$defs/a%20b\"}", "1",
+        jsonschema.defaults(), None), Violated(""), "percent escape")
+}
+
+/// JS-8. The first error is reported as a JSON Pointer, with `~0` and `~1` escapes.
+@test
+fn js8_first_error_path() -> Result[(), String] {
+    let nested =
+        "{\"properties\":{\"a/b\":{\"items\":{\"type\":\"string\"}},\"m~n\":{\"type\":\"null\"}}}"
+    want(run(nested, "{\"a/b\":[\"x\",1,2]}", jsonschema.defaults(), None), Violated("/a~1b/1"),
+        "second array element")?
+    want(run(nested, "{\"m~n\":0,\"a/b\":[0]}", jsonschema.defaults(), None), Violated("/m~0n"),
+        "first member in instance order")?
+    want(run("{\"required\":[\"a\"],\"properties\":{\"b\":false}}", "{\"b\":1}",
+        jsonschema.defaults(), None), Violated(""), "required before properties")?
+    want(run("{\"additionalProperties\":false}", "{\"x\":1}", jsonschema.defaults(), None),
+        Violated("/x"), "forbidden member")?
+    want(run("{\"items\":{\"anyOf\":[{\"type\":\"null\"},{\"items\":false}]}}", "[null,[],[1]]",
+        jsonschema.defaults(), None), Violated("/2"), "anyOf reports at its value")?
+    want(
+        run("{\"properties\":{\"a~b\":{\"allOf\":[true,{\"pattern\":\"x\"}]}}}", "1",
+            jsonschema.defaults(), None),
+        Refused("/properties/a~0b/allOf/1/pattern"),
+        "unsupported keyword",
+    )?
+    want(run("{\"type\":\"object\",\"minLength\":-1,\"maxItems\":1.5}", "1", jsonschema.defaults(),
+        None), Refused("/minLength"), "first malformed keyword")?
+    want(run("{\"$defs\":{\"a\":{\"type\":\"strin\"}}}", "1", jsonschema.defaults(), None), Refused(
+        "/$defs/a/type"), "unused definition")?
+    want(run("{\"$defs\":{\"a\":{\"$id\":\"b\"}}}", "1", jsonschema.defaults(), None), Refused(
+        "/$defs/a/$id"), "nested $id")?
+    want(run("{\"items\":{\"enum\":[1],\"enum\":[2]}}", "1", jsonschema.defaults(), None), Refused(
+        "/items"), "repeated keyword")?
+    want(run("true", "{\"a\":[{\"b\":1,\"b\":2}]}", jsonschema.defaults(), None), Violated("/a/0"),
+        "repeated member name in the instance")?
+    want(run("true", "[0,1e-1234567890]", jsonschema.defaults(), None), Violated("/1"),
+        "ten exponent digits")?
+    want(run("{\"maximum\":1e-000000000999999999}", "[]", jsonschema.defaults(), None), Valid,
+        "nine exponent digits")
+}
+
+fn cenote_date(name: String, value: String) -> bool {
+    name == "cenote-date" && value == "2026-02-28"
+}
+
+fn never(name: String, value: String) -> bool {
+    false
+}
+
+/// JS-6. `format` accepts every string without a check, and asks the caller's check with
+/// the keyword's value and the string when there is one.
+@test
+fn js6_format_is_the_callers_check() -> Result[(), String] {
+    let schema = "{\"properties\":{\"due\":{\"type\":\"string\",\"format\":\"cenote-date\"}}}"
+    want(run(schema, "{\"due\":\"2026-02-30\"}", jsonschema.defaults(), None), Valid, "no check")?
+    want(run(schema, "{\"due\":\"2026-02-30\"}", jsonschema.defaults(), Some(cenote_date)),
+        Violated("/due"), "check refuses")?
+    want(run(schema, "{\"due\":\"2026-02-28\"}", jsonschema.defaults(), Some(cenote_date)), Valid,
+        "check accepts")?
+    want(run("{\"format\":\"cenote-date\"}", "20260228", jsonschema.defaults(), Some(never)), Valid,
+        "not a string")?
+    want(run("{\"not\":{\"format\":\"x\"}}", "\"a\"", jsonschema.defaults(), Some(never)), Valid,
+        "check consulted under not")
+}
+
+/// The case-state and handler-argument schemas of Cenote's case model, with the values its
+/// own laws accept and refuse.
+@test
+fn cenote_case_model_schemas() -> Result[(), String] {
+    let state =
+        "{\"type\":\"object\",\"required\":[\"amount\"],\"additionalProperties\":false,\"properties\":{\"amount\":{\"type\":\"integer\",\"minimum\":0},\"due_date\":{\"type\":\"string\",\"format\":\"cenote-date\"}}}"
+    want(run(state, "{\"amount\":100,\"due_date\":\"2026-02-28\"}", jsonschema.defaults(), Some(
+        cenote_date)), Valid, "state")?
+    want(run(state, "{\"amount\":-5}", jsonschema.defaults(), Some(cenote_date)), Violated(
+        "/amount"), "negative amount")?
+    want(run(state, "{\"amount\":100,\"due_date\":\"2026-02-30\"}", jsonschema.defaults(), Some(
+        cenote_date)), Violated("/due_date"), "bad date")?
+    want(run(state, "{\"amount\":1,\"owner\":\"sam\"}", jsonschema.defaults(), Some(cenote_date)),
+        Violated("/owner"), "unknown field")?
+    want(run(state, "{\"due_date\":\"2026-02-28\"}", jsonschema.defaults(), Some(cenote_date)),
+        Violated(""), "missing amount")?
+    let arguments =
+        "{\"type\":\"object\",\"required\":[\"case_id\",\"amount\"],\"additionalProperties\":false,\"properties\":{\"case_id\":{\"type\":\"string\",\"minLength\":1},\"amount\":{\"type\":\"integer\",\"minimum\":1}}}"
+    want(run(arguments, "{\"case_id\":\"c1\",\"amount\":1}", jsonschema.defaults(), None), Valid,
+        "arguments")?
+    want(run(arguments, "{\"case_id\":\"\",\"amount\":1}", jsonschema.defaults(), None), Violated(
+        "/case_id"), "empty case id")?
+    want(run(arguments, "{\"case_id\":\"c1\",\"amount\":0}", jsonschema.defaults(), None), Violated(
+        "/amount"), "amount below 1")
+}
