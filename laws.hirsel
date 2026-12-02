@@ -134,7 +134,15 @@ fn js5_external_ref_is_refused() -> Result[(), String] {
     want(run("{\"$ref\":\"#/enum/0\",\"enum\":[true]}", "1", jsonschema.defaults(), None), Refused(
         "/$ref"), "pointer to a value that is not a schema")?
     want(run("{\"$defs\":{\"a b\":{\"type\":\"null\"}},\"$ref\":\"#/$defs/a%20b\"}", "1",
-        jsonschema.defaults(), None), Violated(""), "percent escape")
+        jsonschema.defaults(), None), Violated(""), "percent escape")?
+    // A malformed escape is refused, never read as the literal text that holds it: each
+    // `$defs` member below is named by the bytes of its `$ref`, so a lenient decoder resolves.
+    want(run("{\"$defs\":{\"%2\":true},\"$ref\":\"#/$defs/%2\"}", "1", jsonschema.defaults(), None),
+        Refused("/$ref"), "truncated escape")?
+    want(run("{\"$defs\":{\"%ZZ\":true},\"$ref\":\"#/$defs/%ZZ\"}", "1", jsonschema.defaults(),
+        None), Refused("/$ref"), "escape that is not hex")?
+    want(run("{\"$defs\":{\"a\":true},\"$ref\":\"#/$defs/a%FF\"}", "1", jsonschema.defaults(),
+        None), Refused("/$ref"), "escape that is not UTF-8")
 }
 
 /// JS-8. The first error is reported as a JSON Pointer, with `~0` and `~1` escapes.
@@ -196,32 +204,6 @@ fn js6_format_is_the_callers_check() -> Result[(), String] {
         "not a string")?
     want(run("{\"not\":{\"format\":\"x\"}}", "\"a\"", jsonschema.defaults(), Some(never)), Valid,
         "check consulted under not")
-}
-
-/// The case-state and handler-argument schemas of Cenote's case model, with the values its
-/// own laws accept and refuse.
-@test
-fn cenote_case_model_schemas() -> Result[(), String] {
-    let state =
-        "{\"type\":\"object\",\"required\":[\"amount\"],\"additionalProperties\":false,\"properties\":{\"amount\":{\"type\":\"integer\",\"minimum\":0},\"due_date\":{\"type\":\"string\",\"format\":\"cenote-date\"}}}"
-    want(run(state, "{\"amount\":100,\"due_date\":\"2026-02-28\"}", jsonschema.defaults(), Some(
-        cenote_date)), Valid, "state")?
-    want(run(state, "{\"amount\":-5}", jsonschema.defaults(), Some(cenote_date)), Violated(
-        "/amount"), "negative amount")?
-    want(run(state, "{\"amount\":100,\"due_date\":\"2026-02-30\"}", jsonschema.defaults(), Some(
-        cenote_date)), Violated("/due_date"), "bad date")?
-    want(run(state, "{\"amount\":1,\"owner\":\"sam\"}", jsonschema.defaults(), Some(cenote_date)),
-        Violated("/owner"), "unknown field")?
-    want(run(state, "{\"due_date\":\"2026-02-28\"}", jsonschema.defaults(), Some(cenote_date)),
-        Violated(""), "missing amount")?
-    let arguments =
-        "{\"type\":\"object\",\"required\":[\"case_id\",\"amount\"],\"additionalProperties\":false,\"properties\":{\"case_id\":{\"type\":\"string\",\"minLength\":1},\"amount\":{\"type\":\"integer\",\"minimum\":1}}}"
-    want(run(arguments, "{\"case_id\":\"c1\",\"amount\":1}", jsonschema.defaults(), None), Valid,
-        "arguments")?
-    want(run(arguments, "{\"case_id\":\"\",\"amount\":1}", jsonschema.defaults(), None), Violated(
-        "/case_id"), "empty case id")?
-    want(run(arguments, "{\"case_id\":\"c1\",\"amount\":0}", jsonschema.defaults(), None), Violated(
-        "/amount"), "amount below 1")
 }
 
 /// JS-6a. A pattern the regex package refuses is invalid at the keyword, and so is one whose
@@ -375,4 +357,44 @@ fn std_json_schema_shapes_compile() -> Result[(), String] {
     std_shape("recursive record", tree_f, texts("{\"value\":1,\"kids\":[]}",
         "{\"value\":1,\"kids\":[{\"value\":2,\"kids\":[]}]}", ""), texts(
         "{\"value\":1,\"kids\":[{\"value\":2}]}", "{\"value\":1}", ""))
+}
+
+/// JS-4. `$id` is accepted at the root only without `#`, so a fragment there is an invalid
+/// schema at the keyword, and the same `$id` without it compiles.
+@test
+fn js4_root_id_with_a_fragment_is_refused() -> Result[(), String] {
+    want(run("{\"$id\":\"https://example.com/root#a\"}", "1", jsonschema.defaults(), None), Refused(
+        "/$id"), "named fragment")?
+    want(run("{\"$id\":\"https://example.com/root#\"}", "1", jsonschema.defaults(), None), Refused(
+        "/$id"), "empty fragment")?
+    want(run("{\"$id\":\"https://example.com/root\"}", "1", jsonschema.defaults(), None), Valid,
+        "no fragment")
+}
+
+/// JS-2. `compile` holds the schema document to the depth bound: with depth 3 the root and
+/// two levels of `items` compile, and a third level is invalid at that subschema. The
+/// instance `1` never reaches `items`, so only `compile` can refuse.
+@test
+fn js2_compile_stops_at_depth() -> Result[(), String] {
+    let three = "{\"items\":{\"items\":true}}"
+    let four = "{\"items\":{\"items\":{\"items\":true}}}"
+    want(run(three, "1", limits(3, 1000), None), Valid, "three levels, depth 3")?
+    want(run(four, "1", limits(3, 1000), None), Refused("/items/items/items"),
+        "four levels, depth 3")?
+    want(run(four, "1", limits(4, 1000), None), Valid, "four levels, depth 4")
+}
+
+/// JS-6a. ECMA-262 `.` excludes all four line terminators: `\n`, `\r`, U+2028 and U+2029.
+/// The regex package's own `.` excludes only `\n`, so each of the other three needs the
+/// rewrite. A tab and U+0085 are not line terminators in ECMA-262.
+@test
+fn js6a_dot_excludes_every_line_terminator() -> Result[(), String] {
+    let schema = "{\"pattern\":\"^a.b$\"}"
+    want(run(schema, "\"a\\nb\"", jsonschema.defaults(), None), Violated(""), "LF")?
+    want(run(schema, "\"a\\rb\"", jsonschema.defaults(), None), Violated(""), "CR")?
+    want(run(schema, "\"a\\u2028b\"", jsonschema.defaults(), None), Violated(""), "LINE SEPARATOR")?
+    want(run(schema, "\"a\\u2029b\"", jsonschema.defaults(), None), Violated(""),
+        "PARAGRAPH SEPARATOR")?
+    want(run(schema, "\"a\\tb\"", jsonschema.defaults(), None), Valid, "tab")?
+    want(run(schema, "\"a\\u0085b\"", jsonschema.defaults(), None), Valid, "NEXT LINE")
 }

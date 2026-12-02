@@ -71,8 +71,14 @@ type Pair: shareable + send {
 }
 
 // An owned copy of a `const` or `enum` value from the schema document.
-type Value: shareable + send = VNull | VFalse | VTrue | VNum(Decimal) | VStr(String) | VArr(List[
-    Value]) | VObj(List[Pair])
+type Value: shareable + send =
+    VNull
+    | VFalse
+    | VTrue
+    | VNum(Decimal)
+    | VStr(String)
+    | VArr(List[Value])
+    | VObj(List[Pair])
 
 // One compiled subschema. Subschemas are named by their index in `Schema.nodes`.
 type Node: shareable + send {

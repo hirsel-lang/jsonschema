@@ -2,7 +2,8 @@
 
 `suite_corpus.py` writes all of `corpus.hirsel` from the JSON-Schema-Test-Suite files
 vendored in `suite/tests`. They are the `validation/tests` files of the suite at
-`e2a68a15cd490750fd6b95e604e4054d7d978d1f` that have a case for release 2020. Run it after
+`e2a68a15cd490750fd6b95e604e4054d7d978d1f` that have a case for release 2020, less the files
+whose every case repeats a law in `laws.hirsel` (`restates_a_law`, see the package README). Run it after
 changing the vendored files or the generator, and use `--check` to confirm the committed
 file is current.
 
