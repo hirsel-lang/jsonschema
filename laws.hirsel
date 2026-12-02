@@ -182,8 +182,8 @@ fn js8_first_error_path() -> Result[(), String] {
         "nine exponent digits")
 }
 
-fn cenote_date(name: String, value: String) -> bool {
-    name == "cenote-date" && value == "2026-02-28"
+fn custom_date(name: String, value: String) -> bool {
+    name == "custom-date" && value == "2026-02-28"
 }
 
 fn never(name: String, value: String) -> bool {
@@ -194,13 +194,13 @@ fn never(name: String, value: String) -> bool {
 /// the keyword's value and the string when there is one.
 @test
 fn js6_format_is_the_callers_check() -> Result[(), String] {
-    let schema = "{\"properties\":{\"due\":{\"type\":\"string\",\"format\":\"cenote-date\"}}}"
+    let schema = "{\"properties\":{\"due\":{\"type\":\"string\",\"format\":\"custom-date\"}}}"
     want(run(schema, "{\"due\":\"2026-02-30\"}", jsonschema.defaults(), None), Valid, "no check")?
-    want(run(schema, "{\"due\":\"2026-02-30\"}", jsonschema.defaults(), Some(cenote_date)),
+    want(run(schema, "{\"due\":\"2026-02-30\"}", jsonschema.defaults(), Some(custom_date)),
         Violated("/due"), "check refuses")?
-    want(run(schema, "{\"due\":\"2026-02-28\"}", jsonschema.defaults(), Some(cenote_date)), Valid,
+    want(run(schema, "{\"due\":\"2026-02-28\"}", jsonschema.defaults(), Some(custom_date)), Valid,
         "check accepts")?
-    want(run("{\"format\":\"cenote-date\"}", "20260228", jsonschema.defaults(), Some(never)), Valid,
+    want(run("{\"format\":\"custom-date\"}", "20260228", jsonschema.defaults(), Some(never)), Valid,
         "not a string")?
     want(run("{\"not\":{\"format\":\"x\"}}", "\"a\"", jsonschema.defaults(), Some(never)), Valid,
         "check consulted under not")

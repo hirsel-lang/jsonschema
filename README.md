@@ -2,7 +2,7 @@
 
 A bounded JSON Schema draft 2020-12 validator for Hirsel, for schemas a program loads while
 it runs. The package is `hirsel.ai/jsonschema@1`: pure Hirsel, `authority: []`, and it
-depends on `std@1` and `hirsel.ai/regex@1`. [DESIGN.md](DESIGN.md) is the full contract, rules JS-1 to JS-9.
+depends on `std@1` and `hirsel.ai/regex@2`. [DESIGN.md](DESIGN.md) is the full contract, rules JS-1 to JS-9.
 
 ## Validating
 

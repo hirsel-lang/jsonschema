@@ -2,7 +2,7 @@
 
 The package validates a JSON value against a JSON Schema draft 2020-12 document at run
 time. Schemas are untrusted input that a program loads while it runs. The package is pure
-Hirsel, has `authority: []` and depends on `std@1` and `hirsel.ai/regex@1`. It has one module,
+Hirsel, has `authority: []` and depends on `std@1` and `hirsel.ai/regex@2`. It has one module,
 `jsonschema`.
 
 Rules are numbered JS-1 to JS-9, with JS-6a for `pattern`. The laws cite them.

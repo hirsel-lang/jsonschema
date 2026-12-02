@@ -162,15 +162,12 @@ fn byte_at(s: String, i: u64) -> u8 {
 
 // JS-7. Whether the exponent of a JSON number has at most nine significant digits.
 fn exponent_fits(s: String) -> bool {
-    let size = string.byte_len(s)
-    let mut i: u64 = 0
-    while i < size && byte_at(s, i) != b'e' && byte_at(s, i) != b'E' {
-        i += 1
-    }
-    if i == size {
+    let data = string.as_bytes(s)
+    let size = list.len(data)
+    let Some(marker) = list.find_byte2(data, 0, size, b'e', b'E') else {
         return true
     }
-    i += 1
+    let mut i = marker + 1
     if byte_at(s, i) == b'-' || byte_at(s, i) == b'+' {
         i += 1
     }
@@ -222,19 +219,13 @@ fn to_decimal(s: String) -> Decimal {
         } else if byte_at(s, i) == b'+' {
             i += 1
         }
-        let mut exponent: i64 = 0
-        while i < size {
-            exponent = exponent * 10 + int.widen(byte_at(s, i) - b'0')
-            i += 1
-        }
+        let magnitude = result.unwrap(int.parse_decimal_span(string.as_bytes(s), i, size,
+            999999999))
+        let exponent: i64 = int.narrow(magnitude)
         scale += sign * exponent
     }
-    let mut top: i64 = scale
-    let mut k: u64 = 0
-    while k < list.len(digits) {
-        top += 1
-        k += 1
-    }
+    let width: i64 = int.narrow(list.len(digits))
+    let top = scale + width
     Decimal(negative: minus, digits: take digits, scale, top)
 }
 
@@ -282,21 +273,12 @@ fn to_count(d: Decimal) -> Option[u64] {
     if d.top > 20 {
         return Some(U64_MAX)
     }
-    let mut total: u64 = 0
-    for digit in d.digits {
-        let unit: u64 = int.widen(digit - b'0')
-        if total > (U64_MAX - unit) / 10 {
-            return Some(U64_MAX)
-        }
-        total = total * 10 + unit
+    let mut total = match int.parse_decimal_span(d.digits, 0, list.len(d.digits), U64_MAX) {
+        Ok(n) => n,
+        Error(_) => return Some(U64_MAX),
     }
-    let mut k: i64 = 0
-    while k < d.scale {
-        if total > U64_MAX / 10 {
-            return Some(U64_MAX)
-        }
-        total *= 10
-        k += 1
+    for _ in 0i64 .. d.scale {
+        total = int.saturating_mul(total, 10)
     }
     Some(total)
 }
@@ -483,45 +465,16 @@ fn schemas(x: std.json.Json, mut c: Compiler, level: u64) -> Result[List[u64], I
     Ok(take out)
 }
 
-fn hex(byte: u8) -> Option[u8] {
-    if byte >= b'0' && byte <= b'9' {
-        Some(byte - b'0')
-    } else if byte >= b'a' && byte <= b'f' {
-        Some(byte - b'a' + 10)
-    } else if byte >= b'A' && byte <= b'F' {
-        Some(byte - b'A' + 10)
-    } else {
-        None
-    }
-}
-
 // JS-5. The JSON Pointer a `$ref` names inside this document.
 fn pointer(reference: String, c: Compiler) -> Result[String, Invalid] {
-    let size = string.byte_len(reference)
-    if size == 0 || byte_at(reference, 0) != b'#' {
+    if !string.starts_with(reference, "#") {
         return Error(bad(c,
             "`$ref` names another document; only references that start with `#` are supported"))
     }
+    let fragment = std.http1.Span(start: 1, end: string.byte_len(reference))
     let mut out: Bytes = list.new()
-    let mut i: u64 = 1
-    while i < size {
-        let byte = byte_at(reference, i)
-        if byte != b'%' {
-            list.push(mut out, byte)
-            i += 1
-        } else {
-            if i + 2 >= size {
-                return Error(bad(c, "`$ref` has a malformed percent escape"))
-            }
-            let Some(high) = hex(byte_at(reference, i + 1)) else {
-                return Error(bad(c, "`$ref` has a malformed percent escape"))
-            }
-            let Some(low) = hex(byte_at(reference, i + 2)) else {
-                return Error(bad(c, "`$ref` has a malformed percent escape"))
-            }
-            list.push(mut out, high * 16 + low)
-            i += 3
-        }
+    if let Error(_) = std.uri.decode(reference, fragment, mut out) {
+        return Error(bad(c, "`$ref` has a malformed percent escape"))
     }
     match string.from_utf8(take out) {
         Ok(take decoded) => Ok(take decoded),
@@ -571,12 +524,7 @@ fn ecma_escape(e: u8, class: bool) -> String {
     }
 }
 
-fn ascii_letter(b: u8) -> bool {
-    b >= b'a' && b <= b'z' || b >= b'A' && b <= b'Z'
-}
-
-// JS-6a. Rewrites the ECMA-262 constructs whose meaning differs from the regex package's
-// into text with the ECMA-262 meaning. Every other byte is copied.
+// JS-6a. Rewrite constructs whose meaning differs between ECMA-262 and the regex package.
 fn translate(p: String) -> String {
     let n = string.byte_len(p)
     let mut out: String = string.new()
@@ -587,7 +535,7 @@ fn translate(p: String) -> String {
         let b = byte_at(p, i)
         if b == b'\\' && i + 1 < n {
             let e = byte_at(p, i + 1)
-            if e == b'c' && i + 2 < n && ascii_letter(byte_at(p, i + 2)) {
+            if e == b'c' && i + 2 < n && int.is_ascii_alpha(byte_at(p, i + 2)) {
                 push_range(mut out, p, run, i)
                 let code: u64 = int.widen(byte_at(p, i + 2) % 32)
                 let hex_digits: String = "0123456789ABCDEF"
@@ -1028,7 +976,7 @@ fn strings(schema: Schema, node: Node, s: String, format: Option[scoped fn(Strin
             blocks * p.cost
         }
         spend(mut run, units)?
-        let mut cache = regex.cache(p.re, 0)
+        let mut cache = regex.cache_with_budget(p.re, 0)
         if !regex.is_match(p.re, mut cache, s, 0) {
             return fails(mut run, "the string does not match the pattern `\(p.source)`")
         }

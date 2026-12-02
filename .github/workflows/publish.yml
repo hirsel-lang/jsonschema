@@ -7,9 +7,7 @@ permissions:
   contents: read
 
 env:
-  HIRSEL_VERSION: v0.4.2-pre
-  HIRSEL_TARGET_ARCHIVE: hirsel-v0.4.2-pre-x86_64-unknown-linux-gnu.tar.gz
-  HIRSEL_TARGET_ARCHIVE_SHA256: 13c8f8901449d49c1cb628b9911444247d2eb418ab15bc5c08c4446557246272
+  HIRSEL_VERSION: v0.4.5-pre
 
 jobs:
   publish:
@@ -25,20 +23,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Install the pinned Hirsel toolchain
+        env:
+          HIRSEL_INSTALL_DIR: ${{ runner.temp }}/hirsel
         run: |
-          set -euo pipefail
-          base="https://github.com/hirsel-lang/hirsel/releases/download/$HIRSEL_VERSION"
-          prefix="$RUNNER_TEMP/hirsel"
-          cd "$RUNNER_TEMP"
-          curl --proto '=https' --tlsv1.2 -fsSLO "$base/SHA256SUMS"
-          curl --proto '=https' --tlsv1.2 -fsSLO "$base/$HIRSEL_TARGET_ARCHIVE"
-          checksum="$HIRSEL_TARGET_ARCHIVE_SHA256  $HIRSEL_TARGET_ARCHIVE"
-          grep -Fx -- "$checksum" SHA256SUMS | sha256sum --check --strict -
-          mkdir "$prefix"
-          tar -xzf "$HIRSEL_TARGET_ARCHIVE" -C "$prefix"
-          test -x "$prefix/hirsel"
-          printf 'HIRSEL=%s\n' "$prefix/hirsel" >> "$GITHUB_ENV"
-          printf '%s\n' "$prefix" "$prefix/bin" >> "$GITHUB_PATH"
+          curl --proto '=https' --tlsv1.2 -fsSL https://hirsel.ai/install.sh -o "$RUNNER_TEMP/install-hirsel.sh"
+          sh "$RUNNER_TEMP/install-hirsel.sh" --no-modify-path
+          printf '%s\n' "$HIRSEL_INSTALL_DIR/bin" >> "$GITHUB_PATH"
+          printf 'HIRSEL_HOME=%s\n' "$HIRSEL_INSTALL_DIR" >> "$GITHUB_ENV"
       - name: Configure the preview registry
         run: |
           XDG_CONFIG_HOME="$RUNNER_TEMP/xdg-config"

@@ -22,11 +22,6 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 TYPES = {"null", "boolean", "object", "array", "number", "string", "integer"}
 IGNORED = {"title", "description", "$comment", "default", "examples", "deprecated",
            "readOnly", "writeOnly", "contentEncoding", "contentMediaType", "contentSchema"}
-# The Unicode properties hirsel.ai/regex has data for (its RE-2): Decimal_Number and
-# White_Space, under their UAX44-LM3 normalized names.
-PROPERTIES = {"nd", "digit", "decimalnumber", "gc=nd", "gc=decimalnumber",
-              "generalcategory=nd", "generalcategory=decimalnumber", "whitespace", "space",
-              "wspace"}
 DIALECT = "https://json-schema.org/draft/2020-12/schema"
 # Format cases that need a format implementation. The package ships none (JS-6).
 SKIPPED_TAG = "format-assertion"
@@ -98,11 +93,6 @@ class Refused(Exception):
     pass
 
 
-def property_name(name):
-    name = "".join(c for c in name.lower() if c not in " _-")
-    return name[2:] if name.startswith("is") else name
-
-
 def pattern_refusal(pattern):
     """Why hirsel.ai/regex refuses a pattern after the ECMA-262 rewrite, or None (JS-6a)."""
     i = 0
@@ -112,10 +102,6 @@ def pattern_refusal(pattern):
             e = pattern[i + 1]
             if e in "123456789" or e == "k":
                 return "a backreference"
-            if e in "pP" and i + 2 < len(pattern) and pattern[i + 2] == "{":
-                name = pattern[i + 3:pattern.index("}", i)]
-                if property_name(name) not in PROPERTIES:
-                    return "the Unicode property \\%s{%s}, which hirsel.ai/regex has no data for" % (e, name)
             i += 2
             continue
         if pattern.startswith(("(?=", "(?!", "(?<=", "(?<!"), i):

@@ -3,15 +3,15 @@ version = 2
 
 [[package]]
 id = "hirsel.ai/jsonschema@1"
-version = "1.0.0"
+version = "1.0.1"
 source = "member:."
-edges = ["hirsel.ai/regex@1", "std@1"]
+edges = ["hirsel.ai/regex@2", "std@1"]
 
 [[package]]
-id = "hirsel.ai/regex@1"
-version = "1.0.0"
-root = "sha256:e97b44c4906f83a7e3e9c9adf7c1e3494e75b29836f430a20ef1a72a55cb1130"
-source = "git:https://github.com/hirsel-lang/regex#96bc5273135fd58b674a4ae5d3aba0a47f15b668"
+id = "hirsel.ai/regex@2"
+version = "2.0.1"
+root = "sha256:1d7ed4deb338d7b408bcecb205b8e67e803a63081634b15dd8aceafd13c2047f"
+source = "git:https://github.com/hirsel-lang/regex#76d7c5d395df6e24ba650b20c8f10efe9cf5920d"
 edges = ["std@1"]
 
 [[package]]

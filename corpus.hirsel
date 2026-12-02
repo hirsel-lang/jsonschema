@@ -1099,9 +1099,21 @@ fn suite_optional_ecmascript_regex() -> Result[(), String] {
         "ECMA 262 \\S matches everything but whitespace: Non-whitespace control matches")?
     expect("{\"type\":\"string\",\"pattern\":\"^\\\\S$\"}", "\"\\u2013\"", true,
         "ECMA 262 \\S matches everything but whitespace: Non-whitespace matches")?
-    // pattern: the Unicode property \p{Letter}, which hirsel.ai/regex has no data for
-    refuse("{\"pattern\":\"\\\\p{Letter}cole\"}",
-        "patterns always use unicode semantics with pattern")?
+    expect("{\"pattern\":\"\\\\p{Letter}cole\"}",
+        "\"Les hivers de mon enfance etaient des saisons longues, longues. Nous vivions en trois lieux: l'ecole, l'eglise et la patinoire; mais la vraie vie etait sur la patinoire.\"",
+        true, "patterns always use unicode semantics with pattern: ascii character in json string")?
+    expect("{\"pattern\":\"\\\\p{Letter}cole\"}",
+        "\"Les hivers de mon enfance \\u00e9taient des saisons longues, longues. Nous vivions en trois lieux: l'\\u00e9cole, l'\\u00e9glise et la patinoire; mais la vraie vie \\u00e9tait sur la patinoire.\"",
+        true,
+        "patterns always use unicode semantics with pattern: literal unicode character in json string")?
+    expect("{\"pattern\":\"\\\\p{Letter}cole\"}",
+        "\"Les hivers de mon enfance \\u00e9taient des saisons longues, longues. Nous vivions en trois lieux: l'\\u00e9cole, l'\\u00e9glise et la patinoire; mais la vraie vie \\u00e9tait sur la patinoire.\"",
+        true,
+        "patterns always use unicode semantics with pattern: unicode character in hex format in string")?
+    expect("{\"pattern\":\"\\\\p{Letter}cole\"}",
+        "\"LES HIVERS DE MON ENFANCE \\u00c9TAIENT DES SAISONS LONGUES, LONGUES. NOUS VIVIONS EN TROIS LIEUX: L'\\u00c9COLE, L'\\u00c9GLISE ET LA PATINOIRE; MAIS LA VRAIE VIE \\u00c9TAIT SUR LA PATINOIRE.\"",
+        false,
+        "patterns always use unicode semantics with pattern: unicode matching is case-sensitive")?
     expect("{\"pattern\":\"\\\\wcole\"}",
         "\"Les hivers de mon enfance etaient des saisons longues, longues. Nous vivions en trois lieux: l'ecole, l'eglise et la patinoire; mais la vraie vie etait sur la patinoire.\"",
         true,
@@ -1198,12 +1210,18 @@ fn suite_pattern() -> Result[(), String] {
     expect("{\"pattern\":\"^a*$\"}", "null", true, "pattern validation: ignores null")?
     expect("{\"pattern\":\"a+\"}", "\"xxaayy\"", true,
         "pattern is not anchored: matches a substring")?
-    // pattern: the Unicode property \p{Letter}, which hirsel.ai/regex has no data for
-    refuse("{\"type\":\"string\",\"pattern\":\"^\\\\p{Letter}+$\"}",
-        "pattern with Unicode property escape requires unicode mode")?
-    // pattern: the Unicode property \p{Letter}, which hirsel.ai/regex has no data for
-    refuse("{\"type\":\"string\",\"pattern\":\"^\\\\p{Letter}+$\"}",
-        "pattern with Unicode property escape")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\p{Letter}+$\"}", "\"Hello\"", true,
+        "pattern with Unicode property escape requires unicode mode: ASCII letters match")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\p{Letter}+$\"}", "\"\\u03c0\"", true,
+        "pattern with Unicode property escape requires unicode mode: Non-ASCII letters match")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\p{Letter}+$\"}", "\"123\"", false,
+        "pattern with Unicode property escape requires unicode mode: Digits do not match")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\p{Letter}+$\"}", "\"\\u03c0\"", true,
+        "pattern with Unicode property escape: a valid case with a Unicode letter")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\p{Letter}+$\"}", "\"\\u03c0\\u03bb\"", true,
+        "pattern with Unicode property escape: another valid case with multiple Unicode letters")?
+    expect("{\"type\":\"string\",\"pattern\":\"^\\\\p{Letter}+$\"}", "\"123\"", false,
+        "pattern with Unicode property escape: an invalid case where the string contains digits")?
     Ok(())
 }
 
