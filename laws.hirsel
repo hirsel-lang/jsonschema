@@ -131,16 +131,17 @@ fn js5_external_ref_is_refused() -> Result[(), String] {
         Refused("/$ref"),
         "the root's own $id",
     )?
-    want(run("{\"$ref\":\"#/enum/0\",\"enum\":[true]}", "1", jsonschema.defaults(), None), Refused(
-        "/$ref"), "pointer to a value that is not a schema")?
+    want(run("{\"$ref\":\"#/enum/0\",\"enum\":[true]}", "1", jsonschema.defaults(), None),
+        Refused("/$ref"), "pointer to a value that is not a schema")?
     want(run("{\"$defs\":{\"a b\":{\"type\":\"null\"}},\"$ref\":\"#/$defs/a%20b\"}", "1",
         jsonschema.defaults(), None), Violated(""), "percent escape")?
     // A malformed escape is refused, never read as the literal text that holds it: each
     // `$defs` member below is named by the bytes of its `$ref`, so a lenient decoder resolves.
     want(run("{\"$defs\":{\"%2\":true},\"$ref\":\"#/$defs/%2\"}", "1", jsonschema.defaults(), None),
         Refused("/$ref"), "truncated escape")?
-    want(run("{\"$defs\":{\"%ZZ\":true},\"$ref\":\"#/$defs/%ZZ\"}", "1", jsonschema.defaults(),
-        None), Refused("/$ref"), "escape that is not hex")?
+    want(
+        run("{\"$defs\":{\"%ZZ\":true},\"$ref\":\"#/$defs/%ZZ\"}", "1", jsonschema.defaults(), None),
+        Refused("/$ref"), "escape that is not hex")?
     want(run("{\"$defs\":{\"a\":true},\"$ref\":\"#/$defs/a%FF\"}", "1", jsonschema.defaults(),
         None), Refused("/$ref"), "escape that is not UTF-8")
 }
@@ -168,12 +169,12 @@ fn js8_first_error_path() -> Result[(), String] {
     )?
     want(run("{\"type\":\"object\",\"minLength\":-1,\"maxItems\":1.5}", "1", jsonschema.defaults(),
         None), Refused("/minLength"), "first malformed keyword")?
-    want(run("{\"$defs\":{\"a\":{\"type\":\"strin\"}}}", "1", jsonschema.defaults(), None), Refused(
-        "/$defs/a/type"), "unused definition")?
-    want(run("{\"$defs\":{\"a\":{\"$id\":\"b\"}}}", "1", jsonschema.defaults(), None), Refused(
-        "/$defs/a/$id"), "nested $id")?
-    want(run("{\"items\":{\"enum\":[1],\"enum\":[2]}}", "1", jsonschema.defaults(), None), Refused(
-        "/items"), "repeated keyword")?
+    want(run("{\"$defs\":{\"a\":{\"type\":\"strin\"}}}", "1", jsonschema.defaults(), None),
+        Refused("/$defs/a/type"), "unused definition")?
+    want(run("{\"$defs\":{\"a\":{\"$id\":\"b\"}}}", "1", jsonschema.defaults(), None),
+        Refused("/$defs/a/$id"), "nested $id")?
+    want(run("{\"items\":{\"enum\":[1],\"enum\":[2]}}", "1", jsonschema.defaults(), None),
+        Refused("/items"), "repeated keyword")?
     want(run("true", "{\"a\":[{\"b\":1,\"b\":2}]}", jsonschema.defaults(), None), Violated("/a/0"),
         "repeated member name in the instance")?
     want(run("true", "[0,1e-1234567890]", jsonschema.defaults(), None), Violated("/1"),
@@ -211,12 +212,12 @@ fn js6_format_is_the_callers_check() -> Result[(), String] {
 /// string, one unit per started KiB of program; `a` and `^b` compile to under 1 KiB.
 @test
 fn js6a_pattern_refusals_and_charge() -> Result[(), String] {
-    want(run("{\"items\":{\"pattern\":\"a(?=b)\"}}", "[]", jsonschema.defaults(), None), Refused(
-        "/items/pattern"), "look-ahead")?
+    want(run("{\"items\":{\"pattern\":\"a(?=b)\"}}", "[]", jsonschema.defaults(), None),
+        Refused("/items/pattern"), "look-ahead")?
     want(run("{\"pattern\":\"(a)\\\\1\"}", "1", jsonschema.defaults(), None), Refused("/pattern"),
         "backreference")?
-    want(run("{\"pattern\":\"a{1000}{1000}\"}", "1", jsonschema.defaults(), None), Refused(
-        "/pattern"), "size limit")?
+    want(run("{\"pattern\":\"a{1000}{1000}\"}", "1", jsonschema.defaults(), None),
+        Refused("/pattern"), "size limit")?
     want(run("{\"pattern\":7}", "1", jsonschema.defaults(), None), Refused("/pattern"),
         "not a string")?
     want(run("{\"pattern\":\"b\"}", "\"abc\"", jsonschema.defaults(), None), Valid, "unanchored")?
@@ -305,26 +306,26 @@ fn std_json_schema_shapes_compile() -> Result[(), String] {
     let i32_f: std.json.Format[i32] = result.unwrap(std.json.typed())
     std_shape("i32", i32_f, texts("-2147483648", "2147483647", ""), texts("2147483648", "", ""))?
     let u64_f: std.json.Format[u64] = result.unwrap(std.json.typed())
-    std_shape("strict u64", u64_f, texts("\"0\"", "\"18446744073709551615\"", ""), texts(
-        "\"18446744073709551616\"", "\"01\"", "18446744073709551615"))?
+    std_shape("strict u64", u64_f, texts("\"0\"", "\"18446744073709551615\"", ""),
+        texts("\"18446744073709551616\"", "\"01\"", "18446744073709551615"))?
     let i64_f: std.json.Format[i64] = result.unwrap(std.json.typed())
     std_shape("strict i64", i64_f, texts("\"-9223372036854775808\"", "\"9223372036854775807\"", ""),
         texts("\"9223372036854775808\"", "\"-0\"", ""))?
     let f64_f: std.json.Format[f64] = result.unwrap(std.json.typed())
-    std_shape("strict f64", f64_f, texts("1.5", "\"NaN\"", "\"-Infinity\""), texts("\"nan\"",
-        "\"Infinity \"", ""))?
+    std_shape("strict f64", f64_f, texts("1.5", "\"NaN\"", "\"-Infinity\""),
+        texts("\"nan\"", "\"Infinity \"", ""))?
     let f32_f: std.json.Format[f32] = result.unwrap(std.json.typed())
     std_shape("strict f32", f32_f, texts("0", "\"Infinity\"", ""), texts("\"1\"", "", ""))?
     // Bytes 00 01 02 FF are AAEC/w==; the last digit before `==` must have four zero bits.
     let bytes_f: std.json.Format[Bytes] = result.unwrap(std.json.typed())
-    std_shape("Bytes", bytes_f, texts("\"AAEC/w==\"", "\"\"", "\"AAE=\""), texts("\"AB==\"",
-        "\"AAE\"", "\"AAEC\\n\""))?
+    std_shape("Bytes", bytes_f, texts("\"AAEC/w==\"", "\"\"", "\"AAE=\""),
+        texts("\"AB==\"", "\"AAE\"", "\"AAEC\\n\""))?
     let u64_i: std.json.Format[u64] = result.unwrap(std.json.interop())
-    std_shape("interop u64", u64_i, texts("18446744073709551615", "0", ""), texts(
-        "18446744073709551616", "\"1\"", ""))?
+    std_shape("interop u64", u64_i, texts("18446744073709551615", "0", ""),
+        texts("18446744073709551616", "\"1\"", ""))?
     let i64_i: std.json.Format[i64] = result.unwrap(std.json.interop())
-    std_shape("interop i64", i64_i, texts("-9223372036854775808", "", ""), texts(
-        "9223372036854775808", "", ""))?
+    std_shape("interop i64", i64_i, texts("-9223372036854775808", "", ""),
+        texts("9223372036854775808", "", ""))?
     let f64_i: std.json.Format[f64] = result.unwrap(std.json.interop())
     std_shape("interop f64", f64_i, texts("1.5", "-2e300", ""), texts("\"NaN\"", "", ""))?
     let list_f: std.json.Format[List[u16]] = result.unwrap(std.json.typed())
@@ -332,41 +333,42 @@ fn std_json_schema_shapes_compile() -> Result[(), String] {
     // Strict writes every map as an array of pairs; Interop writes a String-keyed map as an
     // object.
     let map_f: std.json.Format[Map[String, bool]] = result.unwrap(std.json.interop())
-    std_shape("interop string Map", map_f, texts("{}", "{\"a\":true}", ""), texts("{\"a\":1}", "[]",
-        ""))?
+    std_shape("interop string Map", map_f, texts("{}", "{\"a\":true}", ""),
+        texts("{\"a\":1}", "[]", ""))?
     let strict_map_f: std.json.Format[Map[String, bool]] = result.unwrap(std.json.typed())
-    std_shape("strict string Map", strict_map_f, texts("[]", "[[\"a\",true]]", ""), texts("{}",
-        "[[\"a\",1]]", ""))?
+    std_shape("strict string Map", strict_map_f, texts("[]", "[[\"a\",true]]", ""),
+        texts("{}", "[[\"a\",1]]", ""))?
     let pairs_f: std.json.Format[Map[u8, String]] = result.unwrap(std.json.typed())
-    std_shape("Map pairs", pairs_f, texts("[]", "[[1,\"a\"]]", ""), texts("[[1]]", "[[256,\"a\"]]",
-        "{}"))?
+    std_shape("Map pairs", pairs_f, texts("[]", "[[1,\"a\"]]", ""),
+        texts("[[1]]", "[[256,\"a\"]]", "{}"))?
     let option_f: std.json.Format[Option[u16]] = result.unwrap(std.json.typed())
     std_shape("Option", option_f, texts("null", "3", ""), texts("\"a\"", "", ""))?
     let outcome_f: std.json.Format[Result[u8, String]] = result.unwrap(std.json.typed())
-    std_shape("Result", outcome_f, texts("{\"ok\":1}", "{\"error\":\"x\"}", ""), texts(
-        "{\"ok\":\"x\"}", "{\"ok\":1,\"error\":\"x\"}", "{}"))?
+    std_shape("Result", outcome_f, texts("{\"ok\":1}", "{\"error\":\"x\"}", ""),
+        texts("{\"ok\":\"x\"}", "{\"ok\":1,\"error\":\"x\"}", "{}"))?
     let tuple_f: std.json.Format[(u16, bool)] = result.unwrap(std.json.typed())
     std_shape("tuple", tuple_f, texts("[7,true]", "", ""), texts("[7]", "[7,true,0]", ""))?
     let sum_f: std.json.Format[StdLeaf] = result.unwrap(std.json.typed())
-    std_shape("sum", sum_f, texts("\"Empty\"", "{\"One\":5}", "{\"Two\":[1,\"a\"]}"), texts(
-        "\"Nope\"", "{\"One\":256}", "{\"Two\":[1]}"))?
+    std_shape("sum", sum_f, texts("\"Empty\"", "{\"One\":5}", "{\"Two\":[1,\"a\"]}"),
+        texts("\"Nope\"", "{\"One\":256}", "{\"Two\":[1]}"))?
     let record_f: std.json.Format[StdRecord] = result.unwrap(std.json.typed())
-    std_shape("record", record_f, texts("{\"a\":1}", "{\"a\":1,\"b\":null}",
-        "{\"a\":1,\"b\":\"x\"}"), texts("{\"b\":\"x\"}", "{\"a\":1,\"c\":0}", ""))?
+    std_shape("record", record_f,
+        texts("{\"a\":1}", "{\"a\":1,\"b\":null}", "{\"a\":1,\"b\":\"x\"}"),
+        texts("{\"b\":\"x\"}", "{\"a\":1,\"c\":0}", ""))?
     let tree_f: std.json.Format[StdTree] = result.unwrap(std.json.typed())
-    std_shape("recursive record", tree_f, texts("{\"value\":1,\"kids\":[]}",
-        "{\"value\":1,\"kids\":[{\"value\":2,\"kids\":[]}]}", ""), texts(
-        "{\"value\":1,\"kids\":[{\"value\":2}]}", "{\"value\":1}", ""))
+    std_shape("recursive record", tree_f,
+        texts("{\"value\":1,\"kids\":[]}", "{\"value\":1,\"kids\":[{\"value\":2,\"kids\":[]}]}",
+        ""), texts("{\"value\":1,\"kids\":[{\"value\":2}]}", "{\"value\":1}", ""))
 }
 
 /// JS-4. `$id` is accepted at the root only without `#`, so a fragment there is an invalid
 /// schema at the keyword, and the same `$id` without it compiles.
 @test
 fn js4_root_id_with_a_fragment_is_refused() -> Result[(), String] {
-    want(run("{\"$id\":\"https://example.com/root#a\"}", "1", jsonschema.defaults(), None), Refused(
-        "/$id"), "named fragment")?
-    want(run("{\"$id\":\"https://example.com/root#\"}", "1", jsonschema.defaults(), None), Refused(
-        "/$id"), "empty fragment")?
+    want(run("{\"$id\":\"https://example.com/root#a\"}", "1", jsonschema.defaults(), None),
+        Refused("/$id"), "named fragment")?
+    want(run("{\"$id\":\"https://example.com/root#\"}", "1", jsonschema.defaults(), None),
+        Refused("/$id"), "empty fragment")?
     want(run("{\"$id\":\"https://example.com/root\"}", "1", jsonschema.defaults(), None), Valid,
         "no fragment")
 }

@@ -219,8 +219,8 @@ fn to_decimal(s: String) -> Decimal {
         } else if byte_at(s, i) == b'+' {
             i += 1
         }
-        let magnitude = result.unwrap(int.parse_decimal_span(string.as_bytes(s), i, size,
-            999999999))
+        let magnitude = result.unwrap(
+            int.parse_decimal_span(string.as_bytes(s), i, size, 999999999))
         let exponent: i64 = int.narrow(magnitude)
         scale += sign * exponent
     }
@@ -355,8 +355,8 @@ fn own_value(x: std.json.Json) -> Value {
         Obj(ms) => {
             let mut out: List[Pair] = list.new()
             for m in ms {
-                list.push(mut out, Pair(key: string.from(text.as_string(m.key)), value: own_value(
-                    m.value)))
+                list.push(mut out,
+                    Pair(key: string.from(text.as_string(m.key)), value: own_value(m.value)))
             }
             VObj(take out)
         },
@@ -719,8 +719,8 @@ fn keyword(k: String, v: std.json.Json, mut node: Node, mut c: Compiler, here: u
             return Error(bad(c, "the value must be a string"))
         }
         let target = pointer(text.as_string(reference), c)?
-        list.push(mut c.pending, Pending(node: here, target: take target, path: string.from(
-            c.path)))
+        list.push(mut c.pending,
+            Pending(node: here, target: take target, path: string.from(c.path)))
     } else if k == "$schema" {
         if level != 1 {
             return Error(bad(c, "`$schema` is supported at the root only"))
@@ -1161,8 +1161,8 @@ pub fn check(schema: Schema, value: std.json.Json, format: Option[scoped fn(Stri
     }
     match apply(schema, 0, value, format, mut run, 1) {
         Ok(_) => Ok(()),
-        Error(Failed) => Error(Violation(path: string.from(run.path), reason: string.from(
-            run.reason))),
+        Error(Failed) => Error(
+            Violation(path: string.from(run.path), reason: string.from(run.reason))),
         Error(Spent(which)) => Error(Exceeded(which)),
     }
 }

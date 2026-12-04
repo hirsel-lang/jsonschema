@@ -1,20 +1,24 @@
-# hirsel.lock: written by hirsel; do not edit.
-version = 2
-
-[[package]]
-id = "hirsel.ai/jsonschema@1"
-version = "1.0.1"
-source = "member:."
-edges = ["hirsel.ai/regex@2", "std@1"]
-
-[[package]]
-id = "hirsel.ai/regex@2"
-version = "2.0.1"
-root = "sha256:1d7ed4deb338d7b408bcecb205b8e67e803a63081634b15dd8aceafd13c2047f"
-source = "git:https://github.com/hirsel-lang/regex#76d7c5d395df6e24ba650b20c8f10efe9cf5920d"
-edges = ["std@1"]
-
-[[package]]
-id = "std@1"
-source = "toolchain"
-edges = []
+// hirsel.lock: written by hirsel; do not edit.
+pkg_v1.Lock(
+    packages: [
+        ("hirsel.ai/jsonschema@1", LockRow(
+            kind: Member(
+                version: "1.0.1",
+                dir: ".",
+            ),
+            edges: ["hirsel.ai/regex@2", "std@1"],
+        )),
+        ("hirsel.ai/regex@2", LockRow(
+            kind: Published(
+                version: "2.0.1",
+                root: "sha256:0b046605d3ef23cfbd1eefcf6f324e80fdde3ae7a7ef85fba706df99f95ac796",
+                source: Git(url: "https://github.com/hirsel-lang/regex", rev: "d5ce5ff72ef60acfc098055c3142582080513319"),
+            ),
+            edges: ["std@1"],
+        )),
+        ("std@1", LockRow(
+            kind: Toolchain,
+            edges: [],
+        )),
+    ],
+)
