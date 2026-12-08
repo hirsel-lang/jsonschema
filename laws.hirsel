@@ -320,21 +320,27 @@ fn std_json_schema_shapes_compile() -> Result[(), String] {
     let bytes_f: std.json.Format[Bytes] = result.unwrap(std.json.typed())
     std_shape("Bytes", bytes_f, texts("\"AAEC/w==\"", "\"\"", "\"AAE=\""),
         texts("\"AB==\"", "\"AAE\"", "\"AAEC\\n\""))?
-    let u64_i: std.json.Format[u64] = result.unwrap(std.json.interop())
+    let u64_i: std.json.Format[u64] = result.unwrap(std.json.interop(std.json.IgnoreUnknown))
     std_shape("interop u64", u64_i, texts("18446744073709551615", "0", ""),
         texts("18446744073709551616", "\"1\"", ""))?
-    let i64_i: std.json.Format[i64] = result.unwrap(std.json.interop())
+    let i64_i: std.json.Format[i64] = result.unwrap(std.json.interop(std.json.IgnoreUnknown))
     std_shape("interop i64", i64_i, texts("-9223372036854775808", "", ""),
         texts("9223372036854775808", "", ""))?
-    let f64_i: std.json.Format[f64] = result.unwrap(std.json.interop())
+    let f64_i: std.json.Format[f64] = result.unwrap(std.json.interop(std.json.IgnoreUnknown))
     std_shape("interop f64", f64_i, texts("1.5", "-2e300", ""), texts("\"NaN\"", "", ""))?
     let list_f: std.json.Format[List[u16]] = result.unwrap(std.json.typed())
     std_shape("List", list_f, texts("[]", "[1,2]", ""), texts("[1,\"a\"]", "{}", ""))?
     // Strict writes every map as an array of pairs; Interop writes a String-keyed map as an
     // object.
-    let map_f: std.json.Format[Map[String, bool]] = result.unwrap(std.json.interop())
-    std_shape("interop string Map", map_f, texts("{}", "{\"a\":true}", ""),
-        texts("{\"a\":1}", "[]", ""))?
+    let map_f: std.json.Format[
+        Map[String, bool],
+    ] = result.unwrap(std.json.interop(std.json.IgnoreUnknown))
+    std_shape(
+        "interop string Map",
+        map_f,
+        texts("{}", "{\"a\":true}", ""),
+        texts("{\"a\":1}", "[]", ""),
+    )?
     let strict_map_f: std.json.Format[Map[String, bool]] = result.unwrap(std.json.typed())
     std_shape("strict string Map", strict_map_f, texts("[]", "[[\"a\",true]]", ""),
         texts("{}", "[[\"a\",1]]", ""))?
