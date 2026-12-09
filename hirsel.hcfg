@@ -7,11 +7,26 @@ pkg_v1.Package(
     sources: [("jsonschema.hirsel", "jsonschema")],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
-        ("regex", Published(package: "hirsel.ai/regex", major: 2,
-            root: "sha256:0b046605d3ef23cfbd1eefcf6f324e80fdde3ae7a7ef85fba706df99f95ac796",
-            locator: Git(url: "https://github.com/hirsel-lang/regex",
-            rev: "d5ce5ff72ef60acfc098055c3142582080513319", reference: None, dir: None),
-            authority: [])),
+        (
+            "regex",
+            Published(
+                package: "hirsel.ai/regex",
+                major: 2,
+                root: "sha256:ba7bc47239f0c349138bd78fafa9f392be6d31aa63fe408646c6b3c51128cad7",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/regex",
+                    rev: "04edb349b0b6b206ef3d70931a104fc6392afdf9",
+                    reference: None,
+                    dir: None,
+                ),
+                authority: [],
+            ),
+        ),
     ],
-    tests: Some(Tests(sources: [("laws.hirsel", "laws"), ("corpus.hirsel", "laws")], root_limit: Some(67108864), grants: [], runs: [])),
+    tests: Some(Tests(
+        sources: [("laws.hirsel", "laws"), ("corpus.hirsel", "laws")],
+        root_limit: Some(67108864),
+        grants: [],
+        runs: [],
+    )),
 )
