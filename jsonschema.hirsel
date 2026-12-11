@@ -286,8 +286,7 @@ fn to_count(d: Decimal) -> Option[u64] {
 }
 
 fn push_index(mut path: String, i: u64) {
-    string.push(mut path, "/")
-    string.push_u64(mut path, i)
+    string.push(mut path, "/\(i)")
 }
 
 // JS-7. Finds the first value that cannot be judged and leaves its pointer in `path`.
