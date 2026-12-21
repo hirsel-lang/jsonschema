@@ -303,14 +303,14 @@ branches are dropped. A missing `required` member is reported at the object. A m
 
 The JSON-Schema-Test-Suite at `e2a68a15cd490750fd6b95e604e4054d7d978d1f` is the oracle.
 Since November 2026 the suite keeps one file per keyword under `validation/tests`, and
-each test case names the releases it applies to. `tools/suite_corpus.py` takes the cases
-that apply to release 2020 and writes `corpus.hirsel`. Every such case in a vendored file
-is used in one of two ways:
+each test case names the releases it applies to. `suite.hirsel` reads the cases
+that apply to release 2020 from the vendored files at test time. Every such case in a
+vendored file is used in one of two ways:
 
 - When the case's schema uses only JS-3 keywords and ignored keywords, each test must give
   the suite's verdict.
-- Otherwise `compile` must return `Invalid`. The generator names the refused keyword
-  beside the case.
+- Otherwise `compile` must return `Invalid`. `refusal` in `suite.hirsel` names the refused
+  keyword.
 
-The generator decides which with its own reading of JS-3 to JS-5. A disagreement with
-`compile` in either direction fails a law. README.md lists the vendored files.
+`refusal` is its own reading of JS-3 to JS-6a, written apart from `compile`. A
+disagreement with `compile` in either direction fails the law. README.md tallies the cases.

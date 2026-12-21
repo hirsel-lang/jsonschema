@@ -1,4 +1,4 @@
-// Laws for hirsel.ai/jsonschema. The generated corpus.hirsel holds the cases of the
+// Laws for hirsel.ai/jsonschema. suite.hirsel runs the cases of the vendored
 // JSON-Schema-Test-Suite; the expectations here are derived by hand from DESIGN.md.
 type Got = Valid | Violated(String) | Spent(jsonschema.Bound) | Refused(String) | Unparsed
 

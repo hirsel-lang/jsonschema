@@ -2,7 +2,7 @@
 
 | Component | Use | Where | Source | License |
 |---|---|---|---|---|
-| JSON-Schema-Test-Suite | Conformance oracle: schemas, instances and verdicts | `suite/tests`, `corpus.hirsel` | json-schema-org/JSON-Schema-Test-Suite `e2a68a15cd490750fd6b95e604e4054d7d978d1f` `validation/tests` | MIT (JSON-Schema-Test-Suite) |
+| JSON-Schema-Test-Suite | Conformance oracle: schemas, instances and verdicts | `suite/tests` | json-schema-org/JSON-Schema-Test-Suite `e2a68a15cd490750fd6b95e604e4054d7d978d1f` `validation/tests` | MIT (JSON-Schema-Test-Suite) |
 
 The vendored files are unchanged copies. `suite/LICENSE` is the suite's license file.
 

@@ -20,9 +20,9 @@ pkg_v1.Package(
         ),
     ],
     tests: Some(Tests(
-        sources: [("laws.hirsel", "laws"), ("corpus.hirsel", "laws")],
+        sources: [("laws.hirsel", "laws"), ("suite.hirsel", "laws")],
         root_limit: Some(67108864),
-        grants: [],
+        grants: [Dir(".")],
         runs: [],
     )),
 )

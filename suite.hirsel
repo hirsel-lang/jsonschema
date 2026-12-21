@@ -1,0 +1,460 @@
+// The JSON-Schema-Test-Suite, read from the vendored files under suite/tests
+// (json-schema-org/JSON-Schema-Test-Suite e2a68a15cd490750fd6b95e604e4054d7d978d1f, MIT,
+// suite/LICENSE). Every case in every file is checked, refused or skipped for a named
+// reason:
+// - checked: the schema uses only what DESIGN.md JS-3 to JS-5 supports, so compile accepts
+//   it and every test gets the suite's verdict;
+// - refused: `refusal` below, this file's own reading of JS-3 to JS-6a, names a keyword
+//   that compile must refuse, and compile must agree;
+// - skipped: the case's `compatibility` excludes 2020-12, or it is tagged
+//   `format-assertion`, which needs a format check the package does not ship (JS-6).
+// A file without one checked or refused case is an error, as is a case that needs
+// `externalSchemas`.
+
+const SUITE: String = "suite/tests"
+
+const DIALECT: String = "https://json-schema.org/draft/2020-12/schema"
+
+const RELEASE: u64 = 2020
+
+const FILE_LIMIT: u64 = 1048576
+
+type Tally {
+    checked: u64,
+    refused: u64,
+    out_of_release: u64,
+    format_assertion: u64,
+}
+
+/// The suite README's isCompatible for RELEASE: comma-separated `N`, `<=N` or `=N` terms,
+/// read in order until one names a release at or above RELEASE.
+fn applies(compatibility: String) -> Result[bool, String] {
+    let mut ok = true
+    let mut at = 0u64
+    while let Some((part, next)) = std.string.next_split(compatibility, at, ",") {
+        at = next
+        let (digits, op) = if let Some(rest) = std.string.strip_prefix(part, "<=") {
+            (rest, 0u8)
+        } else if let Some(rest) = std.string.strip_prefix(part, "=") {
+            (rest, 1u8)
+        } else {
+            (part, 2u8)
+        }
+        let Ok(version) = int.parse_uint(digits, 10) else {
+            return Error("compatibility `\(compatibility)`")
+        }
+        ok = match op {
+            0u8 => RELEASE <= version,
+            1u8 => RELEASE == version,
+            _ => RELEASE >= version,
+        }
+        if RELEASE <= version {
+            break
+        }
+    }
+    Ok(ok)
+}
+
+fn token(mut path: String, name: String) {
+    string.push(mut path, "/")
+    let raw = string.as_bytes(name)
+    let n = list.len(raw)
+    let mut start = 0u64
+    for i in 0u64 .. n {
+        let escape = match raw[i] {
+            b'~' => "~0",
+            b'/' => "~1",
+            _ => continue,
+        }
+        string.push(mut path, string.slice(name, start, i))
+        string.push(mut path, escape)
+        start = i + 1
+    }
+    string.push(mut path, string.slice(name, start, n))
+}
+
+fn hex_digit(b: u8) -> Option[u8] {
+    if b >= b'0' && b <= b'9' {
+        Some(b - b'0')
+    } else if b >= b'a' && b <= b'f' {
+        Some(b - b'a' + 10)
+    } else if b >= b'A' && b <= b'F' {
+        Some(b - b'A' + 10)
+    } else {
+        None
+    }
+}
+
+fn percent_decoded(text: String) -> Option[String] {
+    let raw = string.as_bytes(text)
+    let mut out: Bytes = list.new()
+    let mut i = 0u64
+    while i < list.len(raw) {
+        if raw[i] == b'%' {
+            if i + 2 >= list.len(raw) {
+                return None
+            }
+            let (Some(hi), Some(lo)) = (hex_digit(raw[i + 1]), hex_digit(raw[i + 2])) else {
+                return None
+            }
+            list.push(mut out, hi * 16 + lo)
+            i += 3
+        } else {
+            list.push(mut out, raw[i])
+            i += 1
+        }
+    }
+    match string.from_utf8(take out) {
+        Ok(text) => Some(text),
+        Error(_) => None,
+    }
+}
+
+/// Why the regex package refuses a pattern after the ECMA-262 rewrite (JS-6a), if it does.
+fn pattern_refusal(pattern: String) -> Option[String] {
+    let raw = string.as_bytes(pattern)
+    let n = list.len(raw)
+    let mut i = 0u64
+    while i < n {
+        let c = raw[i]
+        if c == b'\\' && i + 1 < n {
+            let e = raw[i + 1]
+            if (e >= b'1' && e <= b'9') || e == b'k' {
+                return Some("pattern: a backreference")
+            }
+            i += 2
+            continue
+        }
+        // `(?=`, `(?!`, `(?<=` and `(?<!`, compared as bytes: i may sit inside a scalar.
+        if c == b'(' && i + 2 < n && raw[i + 1] == b'?' {
+            let k = if raw[i + 2] == b'<' && i + 3 < n {
+                raw[i + 3]
+            } else {
+                raw[i + 2]
+            }
+            if k == b'=' || k == b'!' {
+                return Some("pattern: look-around")
+            }
+        }
+        i += 1
+    }
+    None
+}
+
+fn is_type_name(name: String) -> bool {
+    for t in ["null", "boolean", "object", "array", "number", "string", "integer"] {
+        if name == t {
+            return true
+        }
+    }
+    false
+}
+
+fn is_annotation(key: String) -> bool {
+    for k in [
+        "title",
+        "description",
+        "$comment",
+        "default",
+        "examples",
+        "deprecated",
+        "readOnly",
+        "writeOnly",
+        "contentEncoding",
+        "contentMediaType",
+        "contentSchema",
+    ] {
+        if key == k {
+            return true
+        }
+    }
+    false
+}
+
+fn is_assertion(key: String) -> bool {
+    for k in [
+        "const",
+        "enum",
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "minLength",
+        "maxLength",
+        "format",
+        "minItems",
+        "maxItems",
+        "required",
+    ] {
+        if key == k {
+            return true
+        }
+    }
+    false
+}
+
+fn walk(
+    schema: std.json.Json,
+    path: String,
+    root: bool,
+    mut found: List[String],
+    mut refs: List[String],
+) -> Result[(), String] {
+    list.push(mut found, string.from(path))
+    match schema {
+        True => Ok(()),
+        False => Ok(()),
+        Obj(ms) => walk_members(ms, path, root, mut found, mut refs),
+        _ => Error("a schema that is not an object or boolean"),
+    }
+}
+
+fn walk_members[in a](
+    ms: IndexedSpan[std.json.Member] in a,
+    path: String,
+    root: bool,
+    mut found: List[String],
+    mut refs: List[String],
+) -> Result[(), String] {
+    for m in ms {
+        let key = text.as_string(m.key)
+        let mut here = string.from(path)
+        token(mut here, key)
+        if is_annotation(key) || is_assertion(key) {
+            continue
+        }
+        if key == "$schema" {
+            let is_dialect = match m.value {
+                Str(t) => text.as_string(t) == DIALECT,
+                _ => false,
+            }
+            if !root || !is_dialect {
+                return Error("$schema")
+            }
+        } else if key == "$id" {
+            let plain = match m.value {
+                Str(t) => !std.string.contains(text.as_string(t), "#"),
+                _ => false,
+            }
+            if !root || !plain {
+                return Error("$id")
+            }
+        } else if key == "$ref" {
+            let Str(t) = m.value else {
+                return Error("external $ref")
+            }
+            let Some(fragment) = std.string.strip_prefix(text.as_string(t), "#") else {
+                return Error("external $ref")
+            }
+            let Some(decoded) = percent_decoded(fragment) else {
+                return Error("$ref with a malformed percent escape")
+            }
+            list.push(mut refs, take decoded)
+        } else if key == "properties" || key == "$defs" || key == "definitions" {
+            let Obj(subs) = m.value else {
+                return Error(string.from(key))
+            }
+            for s in subs {
+                let mut sub = string.from(here)
+                token(mut sub, text.as_string(s.key))
+                walk(s.value, sub, false, mut found, mut refs)?
+            }
+        } else if key == "prefixItems" || key == "allOf" || key == "anyOf" || key == "oneOf" {
+            let Arr(subs) = m.value else {
+                return Error(string.from(key))
+            }
+            let mut i = 0u64
+            for s in subs {
+                walk(s, "\(here)/\(i)", false, mut found, mut refs)?
+                i += 1
+            }
+        } else if key == "additionalProperties" || key == "items" || key == "not" {
+            walk(m.value, here, false, mut found, mut refs)?
+        } else if key == "pattern" {
+            if let Str(t) = m.value {
+                if let Some(why) = pattern_refusal(text.as_string(t)) {
+                    return Error(why)
+                }
+            }
+        } else if key == "type" {
+            let ok = match m.value {
+                Str(t) => is_type_name(text.as_string(t)),
+                Arr(names) => {
+                    let mut all = true
+                    for n in names {
+                        all = all
+                            && match n {
+                                Str(t) => is_type_name(text.as_string(t)),
+                                _ => false,
+                            }
+                    }
+                    all
+                },
+                _ => false,
+            }
+            if !ok {
+                return Error("type")
+            }
+        } else {
+            return Error(string.from(key))
+        }
+    }
+    Ok(())
+}
+
+/// The keyword that makes compile refuse the schema, or None.
+fn refusal(schema: std.json.Json) -> Option[String] {
+    let mut found: List[String] = list.new()
+    let mut refs: List[String] = list.new()
+    if let Error(why) = walk(schema, "", true, mut found, mut refs) {
+        return Some(why)
+    }
+    for r in refs {
+        if !list.contains(found, r) {
+            return Some("$ref to a location that is not a subschema")
+        }
+    }
+    None
+}
+
+fn compiles(schema: std.json.Json) -> Got {
+    match jsonschema.compile(schema, jsonschema.defaults()) {
+        Ok(_) => Valid,
+        Error(invalid) => Refused(string.from(invalid.path)),
+    }
+}
+
+fn verdict(schema: std.json.Json, data: std.json.Json) -> Got {
+    let compiled = match jsonschema.compile(schema, jsonschema.defaults()) {
+        Ok(take s) => s,
+        Error(invalid) => return Refused(string.from(invalid.path)),
+    }
+    match jsonschema.check(compiled, data, None) {
+        Ok(_) => Valid,
+        Error(Violation(path: path, reason: _)) => Violated(string.from(path)),
+        Error(Exceeded(which)) => Spent(which),
+    }
+}
+
+fn has_tag(case: std.json.Json, tag: String) -> bool {
+    let Some(tags) = std.json.field(case, "tags") else {
+        return false
+    }
+    let Arr(xs) = tags else {
+        return false
+    }
+    for x in xs {
+        if let Str(t) = x {
+            if text.as_string(t) == tag {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn suite_file(d: Dir, name: String, mut tally: Tally) -> Result[(), String] waits {
+    let mut source = string.new()
+    std.file.read_string_bounded(d, mut source, name, FILE_LIMIT) ?=> |_| "\(name): unreadable"
+    let mut decided = 0u64
+    region r {
+        let doc = std.json.parse(r, source) ?=> |_| "\(name): not JSON"
+        let cases = std.json.array_field(doc, "tests") ?=> |_| "\(name): no tests"
+        let Arr(cs) = cases else {
+            return Error("\(name): tests is not an array")
+        }
+        for case in cs {
+            let label = std.json.text_field(case, "description") ?=> |_| "\(name): a case"
+            let compatible = match std.json.opt_text_field(case, "compatibility") {
+                Ok(Some(c)) => applies(c)?,
+                Ok(None) => true,
+                Error(_) => return Error("\(name): \(label): compatibility"),
+            }
+            if !compatible {
+                tally.out_of_release += 1
+                continue
+            }
+            if has_tag(case, "format-assertion") {
+                tally.format_assertion += 1
+                continue
+            }
+            let Some(schema) = std.json.field(case, "schema") else {
+                return Error("\(name): \(label): no schema")
+            }
+            if let Some(why) = refusal(schema) {
+                match compiles(schema) {
+                    Refused(_) => {},
+                    got => return Error(
+                        "\(name): \(label): refuses for \(why), but compile gave \(show(got))",
+                    ),
+                }
+                tally.refused += 1
+                decided += 1
+                continue
+            }
+            if let Some(_) = std.json.field(case, "externalSchemas") {
+                return Error("\(name): \(label): needs external schemas")
+            }
+            let tests = std.json.array_field(case, "tests") ?=> |_| "\(name): \(label): tests"
+            let Arr(ts) = tests else {
+                return Error("\(name): \(label): tests is not an array")
+            }
+            for t in ts {
+                let what = std.json.text_field(t, "description") ?=> |_| "\(name): \(label)"
+                let valid = std.json.bool_field(t, "valid") ?=> |_| "\(name): \(label): valid"
+                let Some(data) = std.json.field(t, "data") else {
+                    return Error("\(name): \(label): \(what): no data")
+                }
+                let got = verdict(schema, data)
+                let agrees = match got {
+                    Valid => valid,
+                    Violated(_) => !valid,
+                    _ => false,
+                }
+                if !agrees {
+                    return Error("\(name): \(label): \(what): got \(show(got))")
+                }
+                tally.checked += 1
+            }
+            decided += 1
+        }
+    }
+    if decided == 0 {
+        return Error("\(name) has no case for release \(RELEASE)")
+    }
+    Ok(())
+}
+
+/// Every `.json` file under suite/tests, its subdirectories included, in byte order.
+fn suite_files(d: Dir) -> Result[List[String], String] waits {
+    let mut names: List[String] = list.new()
+    let mut w = std.dir.walk(d, Some(SUITE))
+    loop {
+        let entry = match std.dir.next(mut w) {
+            Ok(Some(e)) => e,
+            Ok(None) => break,
+            Error(e) => return Error("\(e.path): unlistable"),
+        }
+        let is_file = match entry.kind {
+            File => true,
+            _ => false,
+        }
+        if is_file && std.string.ends_with(entry.name, ".json") {
+            list.push(mut names, string.from(entry.name))
+        }
+    }
+    Ok(names)
+}
+
+/// JSON-Schema-Test-Suite, release 2020-12, every file and case.
+@test
+fn json_schema_test_suite(d: Dir) -> Result[(), String] waits {
+    let mut tally = Tally(checked: 0, refused: 0, out_of_release: 0, format_assertion: 0)
+    for name in suite_files(d)? {
+        suite_file(d, name, mut tally)?
+    }
+    if tally.checked == 0 {
+        return Error("no suite case was checked")
+    }
+    Ok(())
+}

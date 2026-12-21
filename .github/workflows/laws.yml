@@ -15,3 +15,7 @@ concurrency:
 jobs:
   laws:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@11b0538f2a0a177f1e6dff9fa81c74cca3e28200
+    with:
+      tests: . --grant Fs
+      floors: '{". --grant Fs": 11}'
+      required: hirsel.ai/jsonschema@1/laws/json_schema_test_suite
