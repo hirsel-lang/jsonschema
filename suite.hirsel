@@ -11,7 +11,7 @@
 // A file without one checked or refused case is an error, as is a case that needs
 // `externalSchemas`.
 
-const SUITE: String = "suite/tests"
+const SUITE: String = "tests"
 
 const DIALECT: String = "https://json-schema.org/draft/2020-12/schema"
 
@@ -448,10 +448,10 @@ fn suite_files(d: Dir) -> Result[List[String], String] waits {
 
 /// JSON-Schema-Test-Suite, release 2020-12, every file and case.
 @test
-fn json_schema_test_suite(d: Dir) -> Result[(), String] waits {
+fn json_schema_test_suite(suite: Dir) -> Result[(), String] waits {
     let mut tally = Tally(checked: 0, refused: 0, out_of_release: 0, format_assertion: 0)
-    for name in suite_files(d)? {
-        suite_file(d, name, mut tally)?
+    for name in suite_files(suite)? {
+        suite_file(suite, name, mut tally)?
     }
     if tally.checked == 0 {
         return Error("no suite case was checked")

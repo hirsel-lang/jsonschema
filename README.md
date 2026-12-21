@@ -101,7 +101,7 @@ A file with no checked or refused case fails the law, and so does a case that ne
 `externalSchemas`. The refused cases use `patternProperties`, `$anchor`, a nested `$id`, a
 `$ref` to another document, `multipleOf`, look-around or backreferences in `pattern`, or
 another unsupported keyword, or they use a `$ref` to a location that is not a subschema.
-The law needs the read-only `Dir(".")` test grant: `hirsel test . --all --grant Fs`.
+The law needs the read-only `suite` directory: `hirsel test . --all --grant Fs --fixture suite=suite`.
 
 `laws.hirsel` holds the cases the suite cannot state, with expectations derived by hand
 from DESIGN.md: a `$ref` cycle that reaches the depth bound, nested `oneOf` that reaches
