@@ -73,41 +73,10 @@ fn token(mut path: String, name: String) {
     string.push(mut path, string.slice(name, start, n))
 }
 
-fn hex_digit(b: u8) -> Option[u8] {
-    if b >= b'0' && b <= b'9' {
-        Some(b - b'0')
-    } else if b >= b'a' && b <= b'f' {
-        Some(b - b'a' + 10)
-    } else if b >= b'A' && b <= b'F' {
-        Some(b - b'A' + 10)
-    } else {
-        None
-    }
-}
-
 fn percent_decoded(text: String) -> Option[String] {
-    let raw = string.as_bytes(text)
     let mut out: Bytes = list.new()
-    let mut i = 0u64
-    while i < list.len(raw) {
-        if raw[i] == b'%' {
-            if i + 2 >= list.len(raw) {
-                return None
-            }
-            let (Some(hi), Some(lo)) = (hex_digit(raw[i + 1]), hex_digit(raw[i + 2])) else {
-                return None
-            }
-            list.push(mut out, hi * 16 + lo)
-            i += 3
-        } else {
-            list.push(mut out, raw[i])
-            i += 1
-        }
-    }
-    match string.from_utf8(take out) {
-        Ok(text) => Some(text),
-        Error(_) => None,
-    }
+    result.ok(std.uri.decode(text, std.http1.Span(start: 0, end: string.byte_len(text)), mut out))?
+    result.ok(string.from_utf8(take out))
 }
 
 /// Why the regex package refuses a pattern after the ECMA-262 rewrite (JS-6a), if it does.
