@@ -86,9 +86,11 @@ writes and checks it against values std encodes and values it never writes.
 `suite.hirsel` reads the vendored
 [JSON-Schema-Test-Suite](https://github.com/json-schema-org/JSON-Schema-Test-Suite) at
 `e2a68a15cd490750fd6b95e604e4054d7d978d1f` (MIT, `suite/LICENSE`) at test time. `suite/tests`
-holds every file of the suite's `validation/tests` that has a case for release 2020. The
-law `json_schema_test_suite` walks all 68 files, `optional/` included, and puts every case
-in exactly one row:
+holds every file of the suite's `validation/tests` that has a case for release 2020, except
+`optional/format-regex.json` (6 cases) and `optional/format-time.json` (1 case): each of their
+cases is tagged `format-assertion`, so the law would skip them all. The suite's `annotations`
+tests are not used, since the package returns no annotations. The law `json_schema_test_suite`
+walks all 68 files, `optional/` included, and puts every case in exactly one row:
 
 | Outcome | Count | Rule |
 |---|---|---|
