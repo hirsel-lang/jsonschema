@@ -550,11 +550,10 @@ fn translate(p: String) -> String {
             let e = byte_at(p, i + 1)
             if e == b'c' && i + 2 < n && int.is_ascii_alpha(byte_at(p, i + 2)) {
                 push_range(mut out, p, run, i)
-                let code: u64 = int.widen(byte_at(p, i + 2) % 32)
-                let hex_digits: String = "0123456789ABCDEF"
+                let (hi, lo) = std.hex.encode_byte(byte_at(p, i + 2) % 32, true)
                 string.push(mut out, "\\x")
-                string.push(mut out, string.slice(hex_digits, code / 16, code / 16 + 1))
-                string.push(mut out, string.slice(hex_digits, code % 16, code % 16 + 1))
+                string.push_char(mut out, option.unwrap(char.from_u32(int.widen(hi))))
+                string.push_char(mut out, option.unwrap(char.from_u32(int.widen(lo))))
                 i += 3
                 run = i
                 continue
