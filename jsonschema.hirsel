@@ -289,7 +289,21 @@ fn push_index(mut path: String, i: u64) {
     string.push(mut path, "/\(i)")
 }
 
-// JS-7. Finds the first value that cannot be judged and leaves its pointer in `path`.
+fn forward_path(mut reversed: String) -> String {
+    let raw = string.as_bytes(reversed)
+    let mut end = list.len(raw)
+    if end == 0 || list.find_byte(raw, 1, end, b'/') == None {
+        return replace(mut reversed, string.new())
+    }
+    let mut path = string.with_capacity(end)
+    while let Some(start) = list.rfind_byte(raw, 0, end, b'/') {
+        string.push(mut path, string.slice(reversed, start, end))
+        end = start
+    }
+    take path
+}
+
+// JS-7. Finds the first value that cannot be judged and leaves its pointer tokens last first.
 // Each value costs one unit of `left`.
 fn scan(x: std.json.Json, mut path: String, mut left: u64) -> Scan {
     if left == 0 {
@@ -305,15 +319,15 @@ fn scan(x: std.json.Json, mut path: String, mut left: u64) -> Scan {
         Arr(xs) => {
             let mut i: u64 = 0
             for v in xs {
-                let base = string.byte_len(path)
-                push_index(mut path, i)
                 let inner = scan(v, mut path, mut left)
                 match take inner {
                     Clean => {},
-                    Flaw(take why) => return Flaw(take why),
+                    Flaw(take why) => {
+                        push_index(mut path, i)
+                        return Flaw(take why)
+                    },
                     Tired => return Tired,
                 }
-                string.truncate(mut path, base)
                 i += 1
             }
             Clean
@@ -323,15 +337,15 @@ fn scan(x: std.json.Json, mut path: String, mut left: u64) -> Scan {
                 return Flaw("the object has two members with the same name")
             }
             for m in ms {
-                let base = string.byte_len(path)
-                std.json_schema.pointer_token(mut path, text.as_string(m.key))
                 let inner = scan(m.value, mut path, mut left)
                 match take inner {
                     Clean => {},
-                    Flaw(take why) => return Flaw(take why),
+                    Flaw(take why) => {
+                        std.json_schema.pointer_token(mut path, text.as_string(m.key))
+                        return Flaw(take why)
+                    },
                     Tired => return Tired,
                 }
-                string.truncate(mut path, base)
             }
             Clean
         },
@@ -825,7 +839,7 @@ pub fn compile(schema: std.json.Json, bounds: Bounds) -> Result[Schema, Invalid]
     let mut unlimited: u64 = U64_MAX
     let found = scan(schema, mut c.path, mut unlimited)
     match take found {
-        Flaw(take why) => return Error(Invalid(path: string.from(c.path), reason: take why)),
+        Flaw(take why) => return Error(Invalid(path: forward_path(mut c.path), reason: take why)),
         _ => {},
     }
     let _ = build(schema, mut c, 1)?
@@ -959,11 +973,9 @@ fn accepts(
     mut run: Run,
     level: u64,
 ) -> Result[bool, Stop] {
-    let base = string.byte_len(run.path)
     run.quiet += 1
     let got = apply(s, at, x, format, mut run, level)
     run.quiet -= 1
-    string.truncate(mut run.path, base)
     match got {
         Ok(_) => Ok(true),
         Error(Failed) => Ok(false),
@@ -972,6 +984,12 @@ fn accepts(
 }
 
 fn numbers(node: Node, spelling: String, mut run: Run) -> Result[(), Stop] {
+    if option.is_none(node.minimum)
+        && option.is_none(node.maximum)
+        && option.is_none(node.above)
+        && option.is_none(node.below) {
+        return Ok(())
+    }
     let value = to_decimal(spelling)
     if let Some(low) = node.minimum {
         if compare(value, low.value) == Less {
@@ -1046,14 +1064,11 @@ fn strings(
 fn arrays(
     s: Schema,
     node: Node,
-    x: std.json.Json,
+    xs: IndexedSpan[std.json.Json],
     format: Option[scoped fn(String, String) -> bool],
     mut run: Run,
     level: u64,
 ) -> Result[(), Stop] {
-    let Arr(xs) = x else {
-        return Ok(())
-    }
     let size = seq.len(xs)
     if let Some(least) = node.min_items {
         if size < least {
@@ -1079,10 +1094,12 @@ fn arrays(
         let Some(at) = rule else {
             return Ok(())
         }
-        let base = string.byte_len(run.path)
-        push_index(mut run.path, i)
-        apply(s, at, item, format, mut run, level + 1)?
-        string.truncate(mut run.path, base)
+        if let Error(stop) = apply(s, at, item, format, mut run, level + 1) {
+            if let (0, Failed) = (run.quiet, view stop) {
+                push_index(mut run.path, i)
+            }
+            return Error(stop)
+        }
         i += 1
     }
     Ok(())
@@ -1122,10 +1139,12 @@ fn objects(
             node.additional
         }
         if let Some(at) = rule {
-            let base = string.byte_len(run.path)
-            std.json_schema.pointer_token(mut run.path, text.as_string(m.key))
-            apply(s, at, m.value, format, mut run, level + 1)?
-            string.truncate(mut run.path, base)
+            if let Error(stop) = apply(s, at, m.value, format, mut run, level + 1) {
+                if let (0, Failed) = (run.quiet, view stop) {
+                    std.json_schema.pointer_token(mut run.path, text.as_string(m.key))
+                }
+                return Error(stop)
+            }
         }
     }
     Ok(())
@@ -1168,7 +1187,9 @@ fn keywords(
     match x {
         Num(n) => numbers(node, text.as_string(n), mut run)?,
         Str(t) => strings(s, node, text.as_string(t), format, mut run)?,
-        Arr(_) => arrays(s, node, x, format, mut run, level)?,
+        Arr(xs) => if seq.len(xs) != 0 || node.min_items != None {
+            arrays(s, node, xs, format, mut run, level)?
+        },
         Obj(_) => objects(s, node, x, format, mut run, level)?,
         _ => {},
     }
@@ -1235,14 +1256,19 @@ pub fn check(
     let found = scan(value, mut run.path, mut run.left)
     match take found {
         Clean => {},
-        Flaw(take why) => return Error(Violation(path: string.from(run.path), reason: take why)),
+        Flaw(
+            take why,
+        ) => return Error(Violation(path: forward_path(mut run.path), reason: take why)),
         Tired => return Error(Exceeded(Work)),
     }
     match apply(schema, 0, value, format, mut run, 1) {
         Ok(_) => Ok(()),
         Error(
             Failed,
-        ) => Error(Violation(path: string.from(run.path), reason: string.from(run.reason))),
+        ) => Error(Violation(
+            path: forward_path(mut run.path),
+            reason: replace(mut run.reason, string.new()),
+        )),
         Error(Spent(which)) => Error(Exceeded(which)),
     }
 }
