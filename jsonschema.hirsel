@@ -151,6 +151,10 @@ type Run {
     left: u64,
     quiet: u64,
     reason: String,
+    // One bit per pattern that has met a string; those from the 64th on share the last.
+    met: u64,
+    // The search scratch of each pattern that has met two.
+    scratch: List[Option[regex.Cache]],
 }
 
 /// JS-2. Depth 64 and one million work units.
@@ -1105,6 +1109,27 @@ fn numbers(node: Node, spelling: String, mut run: Run) -> Result[(), Stop] {
     Ok(())
 }
 
+// JS-6a. Whether pattern `at` matches in `s`. The least scratch is the cheapest for one
+// string; a second one pays for scratch that keeps the pattern's states between strings.
+fn searches(mut run: Run, re: regex.Regex, at: u64, s: String) -> bool {
+    let bit = 1u64 << order.min(at, 63)
+    if run.met & bit == 0 {
+        run.met |= bit
+        let mut once = regex.cache_with_budget(re, 0)
+        return regex.is_match(re, mut once, s, 0)
+    }
+    while list.len(run.scratch) <= at {
+        list.push(mut run.scratch, None)
+    }
+    if let Some(mut kept) = run.scratch[at] {
+        return regex.is_match(re, mut kept, s, 0)
+    }
+    let mut fresh = regex.cache(re)
+    let found = regex.is_match(re, mut fresh, s, 0)
+    run.scratch[at] = Some(take fresh)
+    found
+}
+
 fn strings(
     schema: Schema,
     node: Node,
@@ -1135,8 +1160,7 @@ fn strings(
             blocks * p.cost
         }
         spend(mut run, units)?
-        let mut cache = regex.cache_with_budget(p.re, 0)
-        if !regex.is_match(p.re, mut cache, s, 0) {
+        if !searches(mut run, p.re, at, s) {
             return fails(mut run, "the string does not match the pattern `\(p.source)`")
         }
     }
@@ -1349,7 +1373,14 @@ pub fn check(
     value: std.json.Json,
     format: Option[scoped fn(String, String) -> bool],
 ) -> Result[(), Failure] {
-    let mut run = Run(path: string.new(), left: schema.work, quiet: 0, reason: string.new())
+    let mut run = Run(
+        path: string.new(),
+        left: schema.work,
+        quiet: 0,
+        reason: string.new(),
+        met: 0,
+        scratch: list.new(),
+    )
     let found = scan(value, mut run.path, mut run.left)
     match take found {
         Clean => {},

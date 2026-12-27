@@ -85,7 +85,8 @@ it a fixed number of times. It needs no work bound. The caller bounds the docume
 when it parses it.
 
 Allocation is charged to the caller's byte limit. A refused allocation raises `Capacity`,
-as it does everywhere in Hirsel.
+as it does everywhere in Hirsel. A pattern that meets a second string in one check
+keeps its `regex.cache` until that check ends.
 
 ## JS-3: Keywords
 

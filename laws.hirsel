@@ -381,6 +381,16 @@ fn js6a_pattern_refusals_and_charge() -> Result[(), String] {
         Violated(""),
         "ASCII non-boundary after a non-ASCII letter",
     )?
+    want(
+        run(
+            "{\"items\":{\"properties\":{\"a\":{\"pattern\":\"^[0-9]+$\"},\"b\":{\"pattern\":\"\u{e9}x\"}}}}",
+            "[{\"a\":\"1\",\"b\":\"\u{e9}x\"},{\"a\":\"22\",\"b\":\"a\u{e9}x\"},{\"b\":\"\u{e9}xx\",\"a\":\"3\"},{\"a\":\"4\",\"b\":\"ex\"}]",
+            jsonschema.defaults(),
+            None,
+        ),
+        Violated("/3/b"),
+        "each pattern over several strings",
+    )?
     // One unit for the value and one for the application; the search costs the third.
     want(run("{\"pattern\":\"a\"}", "\"a\"", limits(64, 3), None), Valid, "three units")?
     want(run("{\"pattern\":\"a\"}", "\"a\"", limits(64, 2), None), Spent(Work), "two units")
