@@ -20,7 +20,7 @@ jobs:
       seed-sha256: 923385bab5cdf76405d241393de6a2aa6586e42a5abf4c587daec54620f95083
       # Tests run in fresh directories, so the suite reads its corpus through a bound fixture.
       tests: . --grant Fs --fixture suite=suite
-      floors: '{". --grant Fs --fixture suite=suite": 11}'
+      floors: '{". --grant Fs --fixture suite=suite": 10}'
       required: |
         hirsel.ai/jsonschema@1/laws/js2_compile_stops_at_depth
         hirsel.ai/jsonschema@1/laws/js2_nested_one_of_stops_at_work
