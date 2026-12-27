@@ -692,6 +692,7 @@ fn pattern(source: String, c: Compiler) -> Result[Pattern, Invalid] {
                 UnicodePropertyValueNotFound => "the Unicode property is not supported",
                 regex.CaptureLimitExceeded
                     | regex.ClassEscapeInvalid
+                    | regex.ClassNameInvalid
                     | regex.ClassRangeInvalid
                     | regex.ClassRangeLiteral
                     | regex.ClassUnclosed
@@ -723,6 +724,7 @@ fn pattern(source: String, c: Compiler) -> Result[Pattern, Invalid] {
                     | regex.SpecialWordOrRepetitionUnexpectedEof
                     | regex.UnicodeClassInvalid
                     | regex.UnicodeNotAllowed
+                    | regex.UnsupportedCollation
                     | regex.InvalidUtf8 => "the pattern is not valid regex syntax",
             }
             return Error(bad(c, "`pattern`: \(why)"))
