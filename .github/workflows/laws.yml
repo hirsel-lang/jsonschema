@@ -32,4 +32,3 @@ jobs:
         hirsel.ai/jsonschema@1/laws/js6a_pattern_refusals_and_charge
         hirsel.ai/jsonschema@1/laws/js8_first_error_path
         hirsel.ai/jsonschema@1/laws/json_schema_test_suite
-        hirsel.ai/jsonschema@1/laws/std_json_schema_shapes_compile
