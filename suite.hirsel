@@ -383,10 +383,14 @@ fn suite_file(d: Dir, name: String, mut tally: Tally) -> Result[(), String] wait
                     Valid => return Error(
                         "\(name): \(label): refuses for \(why), but compile gave \(show(Valid))",
                     ),
-                    Violated(path) => return Error(
+                    Violated(
+                        path,
+                    ) => return Error(
                         "\(name): \(label): refuses for \(why), but compile gave \(show(Violated(take path)))",
                     ),
-                    Spent(which) => return Error(
+                    Spent(
+                        which,
+                    ) => return Error(
                         "\(name): \(label): refuses for \(why), but compile gave \(show(Spent(which)))",
                     ),
                     Unparsed => return Error(
