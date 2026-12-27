@@ -44,7 +44,7 @@ fn expect(schema: String, data: String, valid: bool, label: String) -> Result[()
     let agrees = match got {
         Valid => valid,
         Violated(_) => !valid,
-        _ => false,
+        Spent(..) | Refused(..) | Unparsed => false,
     }
     if agrees {
         Ok(())
@@ -58,7 +58,10 @@ fn refuse(schema: String, label: String) -> Result[(), String] {
     let got = run(schema, "null", jsonschema.defaults(), None)
     match got {
         Refused(_) => Ok(()),
-        _ => Error("\(label): got \(show(got)), not an invalid schema"),
+        Valid
+            | Violated(..)
+            | Spent(..)
+            | Unparsed => Error("\(label): got \(show(got)), not an invalid schema"),
     }
 }
 
@@ -68,7 +71,10 @@ fn want(got: Got, wanted: Got, label: String) -> Result[(), String] {
         (Violated(a), Violated(b)) => a == b,
         (Spent(a), Spent(b)) => a == b,
         (Refused(a), Refused(b)) => a == b,
-        _ => false,
+        (
+            Valid | Violated(..) | Spent(..) | Refused(..) | Unparsed,
+            Valid | Violated(..) | Spent(..) | Refused(..) | Unparsed
+        ) => false,
     }
     if same {
         Ok(())

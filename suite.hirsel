@@ -179,7 +179,10 @@ fn walk(
         True => Ok(()),
         False => Ok(()),
         Obj(ms) => walk_members(ms, path, root, mut found, mut refs),
-        _ => Error("a schema that is not an object or boolean"),
+        std.json.Null
+            | std.json.Num(..)
+            | std.json.Str(..)
+            | std.json.Arr(..) => Error("a schema that is not an object or boolean"),
     }
 }
 
@@ -200,7 +203,12 @@ fn walk_members[in a](
         if key == "$schema" {
             let is_dialect = match m.value {
                 Str(t) => text.as_string(t) == DIALECT,
-                _ => false,
+                std.json.Null
+                    | std.json.False
+                    | std.json.True
+                    | std.json.Num(..)
+                    | std.json.Arr(..)
+                    | std.json.Obj(..) => false,
             }
             if !root || !is_dialect {
                 return Error("$schema")
@@ -208,7 +216,12 @@ fn walk_members[in a](
         } else if key == "$id" {
             let plain = match m.value {
                 Str(t) => !std.string.contains(text.as_string(t), "#"),
-                _ => false,
+                std.json.Null
+                    | std.json.False
+                    | std.json.True
+                    | std.json.Num(..)
+                    | std.json.Arr(..)
+                    | std.json.Obj(..) => false,
             }
             if !root || !plain {
                 return Error("$id")
@@ -259,12 +272,21 @@ fn walk_members[in a](
                         all = all
                             && match n {
                                 Str(t) => is_type_name(text.as_string(t)),
-                                _ => false,
+                                std.json.Null
+                                    | std.json.False
+                                    | std.json.True
+                                    | std.json.Num(..)
+                                    | std.json.Arr(..)
+                                    | std.json.Obj(..) => false,
                             }
                     }
                     all
                 },
-                _ => false,
+                std.json.Null
+                    | std.json.False
+                    | std.json.True
+                    | std.json.Num(..)
+                    | std.json.Obj(..) => false,
             }
             if !ok {
                 return Error("type")
@@ -358,8 +380,17 @@ fn suite_file(d: Dir, name: String, mut tally: Tally) -> Result[(), String] wait
             if let Some(why) = refusal(schema) {
                 match compiles(schema) {
                     Refused(_) => {},
-                    got => return Error(
-                        "\(name): \(label): refuses for \(why), but compile gave \(show(got))",
+                    Valid => return Error(
+                        "\(name): \(label): refuses for \(why), but compile gave \(show(Valid))",
+                    ),
+                    Violated(path) => return Error(
+                        "\(name): \(label): refuses for \(why), but compile gave \(show(Violated(take path)))",
+                    ),
+                    Spent(which) => return Error(
+                        "\(name): \(label): refuses for \(why), but compile gave \(show(Spent(which)))",
+                    ),
+                    Unparsed => return Error(
+                        "\(name): \(label): refuses for \(why), but compile gave \(show(Unparsed))",
                     ),
                 }
                 tally.refused += 1
@@ -383,7 +414,7 @@ fn suite_file(d: Dir, name: String, mut tally: Tally) -> Result[(), String] wait
                 let agrees = match got {
                     Valid => valid,
                     Violated(_) => !valid,
-                    _ => false,
+                    Spent(..) | Refused(..) | Unparsed => false,
                 }
                 if !agrees {
                     return Error("\(name): \(label): \(what): got \(show(got))")
@@ -411,7 +442,7 @@ fn suite_files(d: Dir) -> Result[List[String], String] waits {
         }
         let is_file = match entry.kind {
             File => true,
-            _ => false,
+            Directory | Symlink | Other => false,
         }
         if is_file && std.string.ends_with(entry.name, ".json") {
             list.push(mut names, string.from(entry.name))

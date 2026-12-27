@@ -349,7 +349,7 @@ fn scan(x: std.json.Json, mut path: String, mut left: u64) -> Scan {
             }
             Clean
         },
-        _ => Clean,
+        std.json.Null | std.json.False | std.json.True | std.json.Str(..) => Clean,
     }
 }
 
@@ -646,7 +646,40 @@ fn pattern(source: String, c: Compiler) -> Result[Pattern, Invalid] {
                 UnsupportedBackreference => "backreferences are not supported",
                 UnicodePropertyNotFound => "the Unicode property is not supported",
                 UnicodePropertyValueNotFound => "the Unicode property is not supported",
-                _ => "the pattern is not valid regex syntax",
+                regex.CaptureLimitExceeded
+                    | regex.ClassEscapeInvalid
+                    | regex.ClassRangeInvalid
+                    | regex.ClassRangeLiteral
+                    | regex.ClassUnclosed
+                    | regex.DecimalEmpty
+                    | regex.DecimalInvalid
+                    | regex.EscapeHexEmpty
+                    | regex.EscapeHexInvalid
+                    | regex.EscapeHexInvalidDigit
+                    | regex.EscapeUnexpectedEof
+                    | regex.EscapeUnrecognized
+                    | regex.FlagDanglingNegation
+                    | regex.FlagDuplicate
+                    | regex.FlagRepeatedNegation
+                    | regex.FlagUnexpectedEof
+                    | regex.FlagUnrecognized
+                    | regex.GroupNameDuplicate
+                    | regex.GroupNameEmpty
+                    | regex.GroupNameInvalid
+                    | regex.GroupNameUnexpectedEof
+                    | regex.GroupUnclosed
+                    | regex.GroupUnopened
+                    | regex.NestLimitExceeded
+                    | regex.RepetitionCountInvalid
+                    | regex.RepetitionCountDecimalEmpty
+                    | regex.RepetitionCountUnclosed
+                    | regex.RepetitionMissing
+                    | regex.SpecialWordBoundaryUnclosed
+                    | regex.SpecialWordBoundaryUnrecognized
+                    | regex.SpecialWordOrRepetitionUnexpectedEof
+                    | regex.UnicodeClassInvalid
+                    | regex.UnicodeNotAllowed
+                    | regex.InvalidUtf8 => "the pattern is not valid regex syntax",
             }
             return Error(bad(c, "`pattern`: \(why)"))
         },
@@ -814,7 +847,10 @@ fn build(x: std.json.Json, mut c: Compiler, level: u64) -> Result[u64, Invalid] 
                 string.truncate(mut c.path, base)
             }
         },
-        _ => return Error(bad(c, "a schema must be an object or a boolean")),
+        std.json.Null
+            | std.json.Num(..)
+            | std.json.Str(..)
+            | std.json.Arr(..) => return Error(bad(c, "a schema must be an object or a boolean")),
     }
     let _ = list.set(mut c.nodes, here, take node)
     Ok(here)
@@ -840,7 +876,7 @@ pub fn compile(schema: std.json.Json, bounds: Bounds) -> Result[Schema, Invalid]
     let found = scan(schema, mut c.path, mut unlimited)
     match take found {
         Flaw(take why) => return Error(Invalid(path: forward_path(mut c.path), reason: take why)),
-        _ => {},
+        Clean | Tired => {},
     }
     let _ = build(schema, mut c, 1)?
     let mut i: u64 = 0
@@ -1191,7 +1227,7 @@ fn keywords(
             arrays(s, node, xs, format, mut run, level)?
         },
         Obj(_) => objects(s, node, x, format, mut run, level)?,
-        _ => {},
+        std.json.Null | std.json.False | std.json.True => {},
     }
     if let Some(target) = node.target {
         apply(s, target, x, format, mut run, level + 1)?
