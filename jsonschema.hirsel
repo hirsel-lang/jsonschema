@@ -303,6 +303,50 @@ fn forward_path(mut reversed: String) -> String {
     take path
 }
 
+// Whether x is an object with two members of the same name. Up to 64 members go through a
+// table of ordinals, which compares names only where their slots meet.
+fn repeats(x: std.json.Json) -> bool {
+    let Obj(ms) = x else {
+        return false
+    }
+    if seq.len(ms) > 64 {
+        return std.json.has_duplicates(std.json.index(ms))
+    }
+    let mut slots: Inline[u8, 128] = [0; 128]
+    let mut seen: u8 = 0
+    for m in ms {
+        let name = string.as_bytes(text.as_string(m.key))
+        let size = list.len(name)
+        let mut hash = size
+        let mut i = 0u64
+        while i < size {
+            let part: u64 = if size - i >= 8 {
+                list.word_le(name, i)
+            } else {
+                int.widen(name[i])
+            }
+            hash = int.wrapping_mul(hash ^ part ^ (hash >> 32), 0x9e3779b97f4a7c15)
+            i += if size - i >= 8 {
+                8
+            } else {
+                1
+            }
+        }
+        let mut at = hash >> 57
+        while slots[at] != 0 {
+            if let Some(other) = indexed.get(ms, int.widen(slots[at] - 1)) {
+                if other.key == m.key {
+                    return true
+                }
+            }
+            at = (at + 1) & 127
+        }
+        seen += 1
+        slots[at] = seen
+    }
+    false
+}
+
 // JS-7. Finds the first value that cannot be judged and leaves its pointer tokens last first.
 // Each value costs one unit of `left`.
 fn scan(x: std.json.Json, mut path: String, mut left: u64) -> Scan {
@@ -333,7 +377,7 @@ fn scan(x: std.json.Json, mut path: String, mut left: u64) -> Scan {
             Clean
         },
         Obj(ms) => {
-            if std.json.has_duplicates(std.json.index(ms)) {
+            if repeats(x) {
                 return Flaw("the object has two members with the same name")
             }
             for m in ms {
@@ -961,6 +1005,16 @@ fn equal(v: Value, x: std.json.Json, mut run: Run) -> Result[bool, Stop] {
     }
 }
 
+// JS-7. A spelling without a fraction or an exponent is an integer; another one is read.
+fn is_integer(s: String) -> bool {
+    for byte in string.as_bytes(s) {
+        if byte == b'.' || byte == b'e' || byte == b'E' {
+            return to_decimal(s).scale >= 0
+        }
+    }
+    true
+}
+
 fn has_type(mask: u8, x: std.json.Json) -> bool {
     match x {
         Null => mask & T_NULL != 0,
@@ -969,10 +1023,7 @@ fn has_type(mask: u8, x: std.json.Json) -> bool {
         Obj(_) => mask & T_OBJECT != 0,
         Arr(_) => mask & T_ARRAY != 0,
         Str(_) => mask & T_STRING != 0,
-        Num(
-            n,
-        ) => mask & T_NUMBER != 0
-            || mask & T_INTEGER != 0 && to_decimal(text.as_string(n)).scale >= 0,
+        Num(n) => mask & T_NUMBER != 0 || mask & T_INTEGER != 0 && is_integer(text.as_string(n)),
     }
 }
 
@@ -1154,12 +1205,20 @@ fn objects(
     }
     if list.len(node.required) != 0 {
         spend(mut run, seq.len(ms))?
-        let lookup = std.json.index(ms)
+        // Sorting the members pays only for a long list of names.
+        let lookup = if list.len(node.required) > 16 {
+            Some(std.json.index(ms))
+        } else {
+            None
+        }
         for name in node.required {
             spend(mut run, 1)?
-            match std.json.get(lookup, name) {
-                Some(_) => {},
-                None => return fails(mut run, "the required member `\(name)` is missing"),
+            let found = match lookup {
+                Some(members) => option.is_some(std.json.get(members, name)),
+                None => option.is_some(std.json.find(ms, name)),
+            }
+            if !found {
+                return fails(mut run, "the required member `\(name)` is missing")
             }
         }
     }
