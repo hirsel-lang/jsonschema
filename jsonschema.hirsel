@@ -1109,12 +1109,17 @@ fn numbers(node: Node, spelling: String, mut run: Run) -> Result[(), Stop] {
     Ok(())
 }
 
-// JS-6a. Whether pattern `at` matches in `s`. The least scratch is the cheapest for one
+// The least scratch holds few of a pattern's states. On a string this long, building them again
+// and again can cost 20 times the scratch that keeps them.
+const LONG_STRING: u64 = 512
+
+// JS-6a. Whether pattern `at` matches in `s`. The least scratch is the cheapest for one short
 // string; a second one pays for scratch that keeps the pattern's states between strings.
 fn searches(mut run: Run, re: regex.Regex, at: u64, s: String) -> bool {
     let bit = 1u64 << order.min(at, 63)
-    if run.met & bit == 0 {
-        run.met |= bit
+    let first = run.met & bit == 0
+    run.met |= bit
+    if first && string.byte_len(s) < LONG_STRING {
         let mut once = regex.cache_with_budget(re, 0)
         return regex.is_match(re, mut once, s, 0)
     }
