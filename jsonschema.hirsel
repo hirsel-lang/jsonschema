@@ -464,22 +464,31 @@ fn bad(c: Compiler, reason: String) -> Invalid {
 }
 
 fn type_bit(name: String) -> u8 {
-    if name == "null" {
-        T_NULL
-    } else if name == "boolean" {
-        T_BOOLEAN
-    } else if name == "object" {
-        T_OBJECT
-    } else if name == "array" {
-        T_ARRAY
-    } else if name == "number" {
-        T_NUMBER
-    } else if name == "string" {
-        T_STRING
-    } else if name == "integer" {
-        T_INTEGER
-    } else {
-        0
+    match name {
+        "null" => {
+            T_NULL
+        },
+        "boolean" => {
+            T_BOOLEAN
+        },
+        "object" => {
+            T_OBJECT
+        },
+        "array" => {
+            T_ARRAY
+        },
+        "number" => {
+            T_NUMBER
+        },
+        "string" => {
+            T_STRING
+        },
+        "integer" => {
+            T_INTEGER
+        },
+        _ => {
+            0
+        },
     }
 }
 
@@ -547,20 +556,6 @@ fn pointer(reference: String, c: Compiler) -> Result[String, Invalid] {
         Ok(take decoded) => Ok(take decoded),
         Error(_) => Error(bad(c, "`$ref` has a percent escape that is not UTF-8")),
     }
-}
-
-fn ignored(k: String) -> bool {
-    k == "title"
-        || k == "description"
-        || k == "$comment"
-        || k == "default"
-        || k == "examples"
-        || k == "deprecated"
-        || k == "readOnly"
-        || k == "writeOnly"
-        || k == "contentEncoding"
-        || k == "contentMediaType"
-        || k == "contentSchema"
 }
 
 fn push_range(mut out: String, p: String, from: u64, to: u64) {
@@ -747,128 +742,164 @@ fn keyword(
     here: u64,
     level: u64,
 ) -> Result[(), Invalid] {
-    if k == "type" {
-        node.typed = true
-        if let Arr(names) = v {
-            for name in names {
-                node.types = node.types | type_name(name, c)?
+    match k {
+        "type" => {
+            node.typed = true
+            if let Arr(names) = v {
+                for name in names {
+                    node.types = node.types | type_name(name, c)?
+                }
+            } else {
+                node.types = type_name(v, c)?
             }
-        } else {
-            node.types = type_name(v, c)?
-        }
-    } else if k == "const" {
-        node.constant = Some(own_value(v))
-    } else if k == "enum" {
-        let Arr(xs) = v else {
-            return Error(bad(c, "the value must be an array"))
-        }
-        let mut out: List[Value] = list.new()
-        for x in xs {
-            list.push(mut out, own_value(x))
-        }
-        node.choices = Some(take out)
-    } else if k == "minimum" {
-        node.minimum = limit(v, c)?
-    } else if k == "maximum" {
-        node.maximum = limit(v, c)?
-    } else if k == "exclusiveMinimum" {
-        node.above = limit(v, c)?
-    } else if k == "exclusiveMaximum" {
-        node.below = limit(v, c)?
-    } else if k == "minLength" {
-        node.min_length = count(v, c)?
-    } else if k == "maxLength" {
-        node.max_length = count(v, c)?
-    } else if k == "minItems" {
-        node.min_items = count(v, c)?
-    } else if k == "maxItems" {
-        node.max_items = count(v, c)?
-    } else if k == "pattern" {
-        let Str(source) = v else {
-            return Error(bad(c, "the value must be a string"))
-        }
-        let compiled = pattern(text.as_string(source), c)?
-        node.pattern = Some(list.len(c.patterns))
-        list.push(mut c.patterns, take compiled)
-    } else if k == "format" {
-        let Str(name) = v else {
-            return Error(bad(c, "the value must be a string"))
-        }
-        node.format = Some(string.from(text.as_string(name)))
-    } else if k == "prefixItems" {
-        node.prefix = schemas(v, mut c, level)?
-    } else if k == "allOf" {
-        node.all_of = schemas(v, mut c, level)?
-    } else if k == "anyOf" {
-        node.any_of = schemas(v, mut c, level)?
-    } else if k == "oneOf" {
-        node.one_of = schemas(v, mut c, level)?
-    } else if k == "items" {
-        node.items = Some(build(v, mut c, level + 1)?)
-    } else if k == "additionalProperties" {
-        node.additional = Some(build(v, mut c, level + 1)?)
-    } else if k == "not" {
-        node.negated = Some(build(v, mut c, level + 1)?)
-    } else if k == "required" {
-        let Arr(names) = v else {
-            return Error(bad(c, "the value must be an array of strings"))
-        }
-        for name in names {
-            let Str(text_name) = name else {
+        },
+        "const" => {
+            node.constant = Some(own_value(v))
+        },
+        "enum" => {
+            let Arr(xs) = v else {
+                return Error(bad(c, "the value must be an array"))
+            }
+            let mut out: List[Value] = list.new()
+            for x in xs {
+                list.push(mut out, own_value(x))
+            }
+            node.choices = Some(take out)
+        },
+        "minimum" => {
+            node.minimum = limit(v, c)?
+        },
+        "maximum" => {
+            node.maximum = limit(v, c)?
+        },
+        "exclusiveMinimum" => {
+            node.above = limit(v, c)?
+        },
+        "exclusiveMaximum" => {
+            node.below = limit(v, c)?
+        },
+        "minLength" => {
+            node.min_length = count(v, c)?
+        },
+        "maxLength" => {
+            node.max_length = count(v, c)?
+        },
+        "minItems" => {
+            node.min_items = count(v, c)?
+        },
+        "maxItems" => {
+            node.max_items = count(v, c)?
+        },
+        "pattern" => {
+            let Str(source) = v else {
+                return Error(bad(c, "the value must be a string"))
+            }
+            let compiled = pattern(text.as_string(source), c)?
+            node.pattern = Some(list.len(c.patterns))
+            list.push(mut c.patterns, take compiled)
+        },
+        "format" => {
+            let Str(name) = v else {
+                return Error(bad(c, "the value must be a string"))
+            }
+            node.format = Some(string.from(text.as_string(name)))
+        },
+        "prefixItems" => {
+            node.prefix = schemas(v, mut c, level)?
+        },
+        "allOf" => {
+            node.all_of = schemas(v, mut c, level)?
+        },
+        "anyOf" => {
+            node.any_of = schemas(v, mut c, level)?
+        },
+        "oneOf" => {
+            node.one_of = schemas(v, mut c, level)?
+        },
+        "items" => {
+            node.items = Some(build(v, mut c, level + 1)?)
+        },
+        "additionalProperties" => {
+            node.additional = Some(build(v, mut c, level + 1)?)
+        },
+        "not" => {
+            node.negated = Some(build(v, mut c, level + 1)?)
+        },
+        "required" => {
+            let Arr(names) = v else {
                 return Error(bad(c, "the value must be an array of strings"))
             }
-            list.push(mut node.required, string.from(text.as_string(text_name)))
-        }
-    } else if k == "properties" || k == "$defs" || k == "definitions" {
-        let Obj(ms) = v else {
-            return Error(bad(c, "the value must be an object whose values are schemas"))
-        }
-        for m in ms {
-            let base = string.byte_len(c.path)
-            std.json_schema.pointer_token(mut c.path, text.as_string(m.key))
-            let child = build(m.value, mut c, level + 1)?
-            string.truncate(mut c.path, base)
-            if k == "properties" {
-                map.insert(mut node.properties, string.from(text.as_string(m.key)), child)
+            for name in names {
+                let Str(text_name) = name else {
+                    return Error(bad(c, "the value must be an array of strings"))
+                }
+                list.push(mut node.required, string.from(text.as_string(text_name)))
             }
-        }
-        if k == "properties" {
-            node.has_properties = true
-        }
-    } else if k == "$ref" {
-        let Str(reference) = v else {
-            return Error(bad(c, "the value must be a string"))
-        }
-        let target = pointer(text.as_string(reference), c)?
-        list.push(
-            mut c.pending,
-            Pending(node: here, target: take target, path: string.from(c.path)),
-        )
-    } else if k == "$schema" {
-        if level != 1 {
-            return Error(bad(c, "`$schema` is supported at the root only"))
-        }
-        let Str(dialect) = v else {
-            return Error(bad(c, "the value must be a string"))
-        }
-        if text.as_string(dialect) != "https://json-schema.org/draft/2020-12/schema" {
-            return Error(bad(
-                c,
-                "only the dialect https://json-schema.org/draft/2020-12/schema is supported",
-            ))
-        }
-    } else if k == "$id" {
-        if level != 1 {
-            return Error(bad(c, "`$id` is supported at the root only"))
-        }
-        let Str(id) = v else {
-            return Error(bad(c, "the value must be a string"))
-        }
-        if let Some(_) = std.string.find(text.as_string(id), 0, "#") {
-            return Error(bad(c, "`$id` must not have a fragment"))
-        }
-    } else if !ignored(k) {
-        return Error(bad(c, "the keyword `\(k)` is not supported"))
+        },
+        "properties" | "$defs" | "definitions" => {
+            let Obj(ms) = v else {
+                return Error(bad(c, "the value must be an object whose values are schemas"))
+            }
+            for m in ms {
+                let base = string.byte_len(c.path)
+                std.json_schema.pointer_token(mut c.path, text.as_string(m.key))
+                let child = build(m.value, mut c, level + 1)?
+                string.truncate(mut c.path, base)
+                if k == "properties" {
+                    map.insert(mut node.properties, string.from(text.as_string(m.key)), child)
+                }
+            }
+            if k == "properties" {
+                node.has_properties = true
+            }
+        },
+        "$ref" => {
+            let Str(reference) = v else {
+                return Error(bad(c, "the value must be a string"))
+            }
+            let target = pointer(text.as_string(reference), c)?
+            list.push(
+                mut c.pending,
+                Pending(node: here, target: take target, path: string.from(c.path)),
+            )
+        },
+        "$schema" => {
+            if level != 1 {
+                return Error(bad(c, "`$schema` is supported at the root only"))
+            }
+            let Str(dialect) = v else {
+                return Error(bad(c, "the value must be a string"))
+            }
+            if text.as_string(dialect) != "https://json-schema.org/draft/2020-12/schema" {
+                return Error(bad(
+                    c,
+                    "only the dialect https://json-schema.org/draft/2020-12/schema is supported",
+                ))
+            }
+        },
+        "$id" => {
+            if level != 1 {
+                return Error(bad(c, "`$id` is supported at the root only"))
+            }
+            let Str(id) = v else {
+                return Error(bad(c, "the value must be a string"))
+            }
+            if let Some(_) = std.string.find(text.as_string(id), 0, "#") {
+                return Error(bad(c, "`$id` must not have a fragment"))
+            }
+        },
+        "title"
+            | "description"
+            | "$comment"
+            | "default"
+            | "examples"
+            | "deprecated"
+            | "readOnly"
+            | "writeOnly"
+            | "contentEncoding"
+            | "contentMediaType"
+            | "contentSchema" => (),
+        _ => return Error(bad(c, "the keyword `\(k)` is not supported")),
     }
     Ok(())
 }
