@@ -145,6 +145,10 @@ fn js2_nested_one_of_stops_at_work() -> Result[(), String] {
     want(run(pair, both, limits(64, 10), None), Spent(Work), "object work 10")?
     want(run(pair, "{\"a\":1}", limits(64, 6), None), Violated(""), "missing name work 6")?
     want(run(pair, "{\"a\":1}", limits(64, 5), None), Spent(Work), "missing name work 5")?
+    // Two values, the root, the member, the application to it and one comparison: 6 units.
+    let short = "{\"properties\":{\"a\":{\"const\":\"x\"}}}"
+    want(run(short, "{\"a\":\"x\"}", limits(64, 6), None), Valid, "short const work 6")?
+    want(run(short, "{\"a\":\"x\"}", limits(64, 5), None), Spent(Work), "short const work 5")?
     // Two or three values and the root. The branch `a` costs its `$ref`, its subschema, the
     // members and two names. With `x` there, it also costs the first member, the application of
     // its `const` and one comparison. The branch `b` costs two applications, the members, one
@@ -370,6 +374,11 @@ fn js8_first_error_path() -> Result[(), String] {
         run("true", "{\"a\":[{\"b\":1,\"b\":2}]}", jsonschema.defaults(), None),
         Violated("/a/0"),
         "repeated member name in the instance",
+    )?
+    want(
+        run("{\"not\":{\"required\":[\"b\"]}}", "{\"a\":1,\"a\":2}", jsonschema.defaults(), None),
+        Violated(""),
+        "repeated member name where the schema refuses the object",
     )?
     want(
         run("true", "[0,1e-1234567890]", jsonschema.defaults(), None),

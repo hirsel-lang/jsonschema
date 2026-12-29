@@ -76,6 +76,12 @@ counted.
 The unit that would pass `work` returns `Error(Exceeded(Work))`. Nested `anyOf` and
 `oneOf` therefore stop after at most `work` applications.
 
+`check` first tries one pass that looks at the value and applies the schema together. It
+charges each unit above, or more, and can only accept. When it does not accept, `check` starts
+again with all of `work` and counts exactly these units. An accepted value is therefore cheap, and
+a refused one costs up to one more pass. This pass is skipped when the caller gives a `format`
+check and the schema has a `format`, so the check runs once for each string.
+
 **No bound changes an answer.** `Exceeded` is not a verdict. A bound reached inside
 `anyOf`, `oneOf` or `not` ends the whole check with `Exceeded`; it is never counted as a
 branch that failed or passed.

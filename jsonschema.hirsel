@@ -102,6 +102,7 @@ type Value: shareable + send =
 // A member name that `properties` or `required` holds, and its subschema in `properties`.
 type Name: shareable + send {
     text: String,
+    key: Key,
     child: Option[u64],
 }
 
@@ -142,6 +143,13 @@ type Node: shareable + send {
     leaf: bool,
     // Whether `$ref` is its only keyword.
     alias: bool,
+    // Whether `anyOf` or `oneOf` is its only keyword.
+    branched: bool,
+    // Whether it is also told apart by a tag.
+    fork: bool,
+    tag: Option[Tag],
+    // The texts of up to 16 bytes that are all a node with a `const` or an `enum` accepts.
+    words: List[Key],
     typed: bool,
     types: u8,
     constant: Option[Value],
@@ -196,6 +204,10 @@ type Pattern: shareable + send {
 pub opaque type Schema: shareable + send {
     nodes: List[Node],
     patterns: List[Pattern],
+    // Whether `judge` can read it.
+    quick: bool,
+    // Whether it holds a `format`.
+    formats: bool,
     depth: u64,
     work: u64,
 }
@@ -339,13 +351,11 @@ const TENS: Inline[
 // The first eight bytes of a text, the last of them in the lowest place. `size` is the text's
 // length and is not 0. A shorter text leaves zeros in the high places.
 fn word_of(raw: Bytes, size: u64) -> u64 {
-    if size >= 8 {
-        return list.word_be(raw, 0)
-    }
     if size >= 4 {
+        let rest = order.min(size, 8) - 4
         let high: u32 = list.word_be(raw, 0)
-        let low: u32 = list.word_be(raw, size - 4)
-        return (int.widen(high) << ((size - 4) * 8)) | int.widen(low)
+        let low: u32 = list.word_be(raw, rest)
+        return (int.widen(high) << (rest * 8)) | int.widen(low)
     }
     let middle = size / 2
     let last = size - 1
@@ -471,19 +481,7 @@ fn in_range(ranges: List[Range], s: String) -> bool {
     let raw = string.as_bytes(s)
     let size = list.len(raw)
     if size > 8 {
-        let Some(value) = to_short(s) else {
-            return false
-        }
-        if value.places >= list.len(ranges) || value.digits >= RANGE_DIGITS {
-            return false
-        }
-        let digits: i64 = int.narrow(value.digits)
-        let range = ranges[value.places]
-        return if value.negative {
-            range.low <= -digits && -digits <= range.high
-        } else {
-            range.low <= digits && digits <= range.high
-        }
+        return long_in_range(ranges, s)
     }
     let minus = raw[0] == b'-'
     let count = if minus {
@@ -515,6 +513,22 @@ fn in_range(ranges: List[Range], s: String) -> bool {
         size
     }
     range.first <= value && value <= range.last
+}
+
+fn long_in_range(ranges: List[Range], s: String) -> bool {
+    let Some(value) = to_short(s) else {
+        return false
+    }
+    if value.places >= list.len(ranges) || value.digits >= RANGE_DIGITS {
+        return false
+    }
+    let digits: i64 = int.narrow(value.digits)
+    let range = ranges[value.places]
+    if value.negative {
+        range.low <= -digits && -digits <= range.high
+    } else {
+        range.low <= digits && digits <= range.high
+    }
 }
 
 // The range of a numeric leaf at each number of decimal places, or none when a limit has no
@@ -805,6 +819,10 @@ fn blank() -> Node {
         bare: false,
         leaf: false,
         alias: false,
+        branched: false,
+        fork: false,
+        tag: None,
+        words: list.new(),
         typed: false,
         types: 0,
         constant: None,
@@ -1243,7 +1261,10 @@ fn keyword(
                 if k == "properties" {
                     let name = text.as_string(m.key)
                     map.insert(mut node.places, string.from(name), list.len(node.names))
-                    list.push(mut node.names, Name(text: string.from(name), child: Some(child)))
+                    list.push(
+                        mut node.names,
+                        Name(text: string.from(name), key: key_of(name), child: Some(child)),
+                    )
                 }
             }
             if k == "properties" {
@@ -1319,6 +1340,12 @@ fn build(x: std.json.Json, mut c: Compiler, level: u64) -> Result[u64, Invalid] 
         },
         Obj(ms) => {
             node.alias = seq.len(ms) == 1 && option.is_some(std.json.field(x, "$ref"))
+            node
+                .branched = seq.len(ms) == 1
+                && (
+                    option.is_some(std.json.field(x, "anyOf"))
+                        || option.is_some(std.json.field(x, "oneOf"))
+                )
             for m in ms {
                 let base = string.byte_len(c.path)
                 std.json_schema.pointer_token(mut c.path, text.as_string(m.key))
@@ -1336,7 +1363,7 @@ fn build(x: std.json.Json, mut c: Compiler, level: u64) -> Result[u64, Invalid] 
         let place = option.unwrap_or(option.copied(map.get(node.places, name)), next)
         if place == next {
             map.insert(mut node.places, string.from(name), next)
-            list.push(mut node.names, Name(text: string.from(name), child: None))
+            list.push(mut node.names, Name(text: string.from(name), key: key_of(name), child: None))
         }
         if place < 64 {
             node.needed |= 1 << place
@@ -1356,6 +1383,12 @@ fn build(x: std.json.Json, mut c: Compiler, level: u64) -> Result[u64, Invalid] 
     node.leaf = node.bare && node.pattern == None && option.is_none(node.format)
     if node.leaf {
         node.ranges = ranges(node)
+    }
+    if let Obj(ms) = x {
+        let typed = option.is_some(std.json.field(x, "type"))
+        if seq.len(ms) == 1 || seq.len(ms) == 2 && typed && node.types & T_STRING != 0 {
+            node.words = words(node)
+        }
     }
     let _ = list.set(mut c.nodes, here, take node)
     Ok(here)
@@ -1487,11 +1520,30 @@ pub fn compile(schema: std.json.Json, bounds: Bounds) -> Result[Schema, Invalid]
         let one = split(c.nodes, c.nodes[i].one_of)
         c.nodes[i].any_split = take any
         c.nodes[i].one_split = take one
+        if c.nodes[i].branched {
+            let tag = if let Some(names) = c.nodes[i].any_split {
+                shared_tag(c.nodes, names)
+            } else if let Some(names) = c.nodes[i].one_split {
+                shared_tag(c.nodes, names)
+            } else {
+                None
+            }
+            c.nodes[i].fork = option.is_some(tag)
+            c.nodes[i].tag = take tag
+        }
         i += 1
+    }
+    let mut quick = true
+    let mut formats = false
+    for node in c.nodes {
+        quick = quick && list.len(node.names) <= 64
+        formats = formats || option.is_some(node.format)
     }
     Ok(Schema(
         nodes: replace(mut c.nodes, list.new()),
         patterns: replace(mut c.patterns, list.new()),
+        quick,
+        formats,
         depth,
         work: bounds.work,
     ))
@@ -2332,6 +2384,17 @@ pub fn check(
         met: 0,
         scratch: list.new(),
     )
+    // The caller's format check runs once for each value that needs it, so not in both passes.
+    if schema.quick && !(schema.formats && option.is_some(format)) {
+        run.quiet = 1
+        if judge(schema, 0, value, mut run, 1, true) == Yes {
+            return Ok(())
+        }
+        run.quiet = 0
+        run.left = schema.work
+        run.met = 0
+        string.truncate(mut run.path, 0)
+    }
     let found = scan(value, mut run.path, mut run.left)
     match take found {
         Clean => {},
