@@ -351,6 +351,12 @@ fn js8_first_error_path() -> Result[(), String] {
         "repeated type name",
     )?
     want(
+        run("{\"items\":{\"type\":[]}}", "1", jsonschema.defaults(), None),
+        Refused("/items/type"),
+        "empty type array",
+    )?
+    want(run("{\"enum\":[]}", "1", jsonschema.defaults(), None), Violated(""), "empty enum")?
+    want(
         run("{\"type\":[\"integer\",\"number\"],\"enum\":[1,1]}", "1", jsonschema.defaults(), None),
         Valid,
         "integer beside number and repeated enum values",

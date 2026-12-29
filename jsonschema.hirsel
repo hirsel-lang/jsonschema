@@ -1135,6 +1135,9 @@ fn keyword(
                     }
                     node.types |= bit
                 }
+                if node.types == 0 {
+                    return Error(bad(c, "the type list must not be empty"))
+                }
             } else {
                 node.types = type_name(v, c)?
             }

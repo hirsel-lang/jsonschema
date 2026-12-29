@@ -96,7 +96,7 @@ accepts none.
 
 | Keyword | Value `compile` requires | Applies to |
 |---|---|---|
-| `type` | one type name, or an array of different type names | every value |
+| `type` | one type name, or a non-empty array of different type names | every value |
 | `const` | any value | every value |
 | `enum` | an array | every value |
 | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum` | a number | numbers |
@@ -124,8 +124,9 @@ because documents written for older drafts still use it.
 
 The type names in one `type` array must differ, and so must the names in one `required`
 array (Validation §6.1.1 and §6.5.3). Repeated `enum` values are accepted, because the
-specification only advises against them. They do not change the result. An empty `enum` and
-an empty `type` array are accepted and match no value.
+specification only advises against them. They do not change the result. An empty `enum` is
+accepted and matches no value. An empty `type` array is refused, as the 2020-12 meta-schema
+requires one name.
 
 Every subschema in the document is compiled, including the ones under `$defs` that no
 `$ref` names. A malformed subschema anywhere makes the document invalid.
