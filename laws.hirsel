@@ -336,6 +336,26 @@ fn js8_first_error_path() -> Result[(), String] {
         "nested $id",
     )?
     want(
+        run(
+            "{\"properties\":{\"a\":{\"required\":[\"b\",\"c\",\"b\"],\"type\":\"x\"}}}",
+            "1",
+            jsonschema.defaults(),
+            None,
+        ),
+        Refused("/properties/a/required"),
+        "repeated required name",
+    )?
+    want(
+        run("{\"type\":[\"integer\",\"null\",\"integer\"]}", "1", jsonschema.defaults(), None),
+        Refused("/type"),
+        "repeated type name",
+    )?
+    want(
+        run("{\"type\":[\"integer\",\"number\"],\"enum\":[1,1]}", "1", jsonschema.defaults(), None),
+        Valid,
+        "integer beside number and repeated enum values",
+    )?
+    want(
         run("{\"items\":{\"enum\":[1],\"enum\":[2]}}", "1", jsonschema.defaults(), None),
         Refused("/items"),
         "repeated keyword",

@@ -3,16 +3,16 @@ pkg_v1.Lock(
     packages: [
         ("hirsel.ai/jsonschema@1", LockRow(
             kind: Member(
-                version: "1.0.4",
+                version: "1.1.0",
                 dir: ".",
             ),
             edges: ["hirsel.ai/regex@2", "std@1"],
         )),
         ("hirsel.ai/regex@2", LockRow(
             kind: Published(
-                version: "2.7.0",
-                root: "sha256:95a605134f0552f89714494cef7b2afd4467fdf9b761ed5d4516ef799dff0b6f",
-                source: Git(url: "https://github.com/hirsel-lang/regex", rev: "d35139d19294b70a8e8c1dc2bd4579b365c6e9d0"),
+                version: "2.9.0",
+                root: "sha256:ce651eafa5410bb64a6ee79aaa2691e2636b1602509b23f28d529851f5ec69d1",
+                source: Git(url: "https://github.com/hirsel-lang/regex", rev: "0c383037297c8954f1cf85fcd92d0d9a097f9248"),
             ),
             edges: ["hirsel.ai/unicode@1", "std@1"],
         )),

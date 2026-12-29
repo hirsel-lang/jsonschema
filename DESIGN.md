@@ -85,8 +85,9 @@ it a fixed number of times. It needs no work bound. The caller bounds the docume
 when it parses it.
 
 Allocation is charged to the caller's byte limit. A refused allocation raises `Capacity`,
-as it does everywhere in Hirsel. A pattern that meets a second string in one check
-keeps its `regex.cache` until that check ends.
+as it does everywhere in Hirsel. The schema holds the whole automaton of a pattern when it has
+at most 2,048 transitions, which is 4 KiB. Another pattern that meets a second string in one
+check keeps its `regex.cache` until that check ends.
 
 ## JS-3: Keywords
 
@@ -95,7 +96,7 @@ accepts none.
 
 | Keyword | Value `compile` requires | Applies to |
 |---|---|---|
-| `type` | one type name, or an array of type names | every value |
+| `type` | one type name, or an array of different type names | every value |
 | `const` | any value | every value |
 | `enum` | an array | every value |
 | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum` | a number | numbers |
@@ -105,7 +106,7 @@ accepts none.
 | `minItems`, `maxItems` | a non-negative integer | arrays |
 | `prefixItems` | a non-empty array of schemas | arrays |
 | `items` | a schema | arrays |
-| `required` | an array of strings | objects |
+| `required` | an array of different strings | objects |
 | `properties` | an object whose values are schemas | objects |
 | `additionalProperties` | a schema | objects |
 | `$ref` | a string (JS-5) | every value |
@@ -121,9 +122,10 @@ A keyword that applies to one kind of value accepts every value of another kind.
 `definitions` is not a 2020-12 keyword. It is accepted as a second name for `$defs`
 because documents written for older drafts still use it.
 
-Repeated type names, repeated `required` names and repeated `enum` values are accepted.
-They do not change the result. An empty `enum` and an empty `type` array are accepted and
-match no value.
+The type names in one `type` array must differ, and so must the names in one `required`
+array (Validation §6.1.1 and §6.5.3). Repeated `enum` values are accepted, because the
+specification only advises against them. They do not change the result. An empty `enum` and
+an empty `type` array are accepted and match no value.
 
 Every subschema in the document is compiled, including the ones under `$defs` that no
 `$ref` names. A malformed subschema anywhere makes the document invalid.
