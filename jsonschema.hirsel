@@ -97,6 +97,34 @@ type Name: shareable + send {
     child: Option[u64],
 }
 
+// How a branch of `anyOf` or `oneOf` can refuse an object by its member names or its tag, which
+// is a member that `properties` gives a string `const`.
+type Guard: shareable + send {
+    // The applications from the branch to the subschema that refuses, through each `$ref`.
+    steps: u64,
+    // The place in `Split.names` of each required name. `needed` holds them as bits.
+    needs: List[u64],
+    needed: u64,
+    // The place of each tag and the subschema that holds its `const`.
+    tags: List[(u64, u64)],
+}
+
+// The names that the guards of one `anyOf` or `oneOf` look for: at most 64, of at most 64 bytes,
+// because every `$ref` to a subschema copies them.
+type Split: shareable + send {
+    names: List[String],
+    places: Map[String, u64],
+    marks: u64,
+    guards: List[Option[Guard]],
+}
+
+// What one object shows every guard of a split: the names it has and the place of its first one.
+type Shown {
+    ready: bool,
+    seen: u64,
+    first: u64,
+}
+
 // One compiled subschema. Subschemas are named by their index in `Schema.nodes`.
 type Node: shareable + send {
     kind: u8,
@@ -104,6 +132,8 @@ type Node: shareable + send {
     bare: bool,
     // Whether it is bare and holds no pattern or format either.
     leaf: bool,
+    // Whether `$ref` is its only keyword.
+    alias: bool,
     typed: bool,
     types: u8,
     constant: Option[Value],
@@ -135,6 +165,8 @@ type Node: shareable + send {
     all_of: List[u64],
     any_of: List[u64],
     one_of: List[u64],
+    any_split: Option[Split],
+    one_split: Option[Split],
     negated: Option[u64],
 }
 
@@ -573,6 +605,7 @@ fn blank() -> Node {
         kind: KIND_OBJECT,
         bare: false,
         leaf: false,
+        alias: false,
         typed: false,
         types: 0,
         constant: None,
@@ -601,6 +634,8 @@ fn blank() -> Node {
         all_of: list.new(),
         any_of: list.new(),
         one_of: list.new(),
+        any_split: None,
+        one_split: None,
         negated: None,
     )
 }
@@ -1069,6 +1104,7 @@ fn build(x: std.json.Json, mut c: Compiler, level: u64) -> Result[u64, Invalid] 
             node.kind = KIND_FALSE
         },
         Obj(ms) => {
+            node.alias = seq.len(ms) == 1 && option.is_some(std.json.field(x, "$ref"))
             for m in ms {
                 let base = string.byte_len(c.path)
                 std.json_schema.pointer_token(mut c.path, text.as_string(m.key))
@@ -1108,6 +1144,89 @@ fn build(x: std.json.Json, mut c: Compiler, level: u64) -> Result[u64, Invalid] 
     Ok(here)
 }
 
+// The place of `name` in a split, or U64_MAX when the split does not take it.
+fn intern(mut split: Split, name: String) -> u64 {
+    if string.byte_len(name) > 64 {
+        return U64_MAX
+    }
+    let next = list.len(split.names)
+    let place = option.unwrap_or(option.copied(map.get(split.places, name)), next)
+    if place < next {
+        return place
+    }
+    if next == 64 {
+        return U64_MAX
+    }
+    map.insert(mut split.places, string.from(name), next)
+    list.push(mut split.names, string.from(name))
+    split.marks |= mark(name)
+    next
+}
+
+// The guard of the subschema `at`, or None when its member names cannot refuse an object before
+// another keyword does.
+fn guard(nodes: List[Node], at: u64, mut split: Split) -> Option[Guard] {
+    let mut here = at
+    let mut steps = 1u64
+    while nodes[here].alias {
+        let Some(target) = nodes[here].target else {
+            return None
+        }
+        if steps == MAX_DEPTH {
+            return None
+        }
+        here = target
+        steps += 1
+    }
+    let node = view nodes[here]
+    if node.kind != KIND_OBJECT
+        || node.typed && node.types & T_OBJECT == 0
+        || option.is_some(node.constant)
+        || option.is_some(node.choices)
+        || list.is_empty(node.required)
+        || list.len(node.required) > 64
+        || list.len(node.names) > 64 {
+        return None
+    }
+    let mut out = Guard(steps, needs: list.new(), needed: 0, tags: list.new())
+    for name in node.required {
+        let place = intern(mut split, name)
+        if place == U64_MAX {
+            return None
+        }
+        list.push(mut out.needs, place)
+        out.needed |= 1 << place
+    }
+    for name in node.names {
+        let Some(child) = name.child else {
+            continue
+        }
+        let tag = view nodes[child]
+        if tag.typed && tag.types & T_STRING == 0 {
+            continue
+        }
+        if let Some(VStr(_)) = tag.constant {
+            let place = intern(mut split, name.text)
+            if place != U64_MAX {
+                list.push(mut out.tags, (place, child))
+            }
+        }
+    }
+    Some(take out)
+}
+
+fn split(nodes: List[Node], branches: List[u64]) -> Option[Split] {
+    if list.len(branches) < 2 {
+        return None
+    }
+    let mut out = Split(names: list.new(), places: map.new(), marks: 0, guards: list.new())
+    for at in branches {
+        let found = guard(nodes, at, mut out)
+        list.push(mut out.guards, take found)
+    }
+    Some(take out)
+}
+
 /// JS-1. Checks a whole schema document once and compiles it. The result is `Invalid` for
 /// every document JS-3 to JS-5 do not fully support.
 pub fn compile(schema: std.json.Json, bounds: Bounds) -> Result[Schema, Invalid] {
@@ -1143,6 +1262,14 @@ pub fn compile(schema: std.json.Json, bounds: Bounds) -> Result[Schema, Invalid]
         c.nodes[at].target = Some(target)
         c.nodes[at].bare = false
         c.nodes[at].leaf = false
+        i += 1
+    }
+    i = 0
+    while i < list.len(c.nodes) {
+        let any = split(c.nodes, c.nodes[i].any_of)
+        let one = split(c.nodes, c.nodes[i].one_of)
+        c.nodes[i].any_split = take any
+        c.nodes[i].one_split = take one
         i += 1
     }
     Ok(Schema(
@@ -1262,6 +1389,90 @@ fn type_reason(mask: u8) -> String {
     type_word(mut out, mask, T_STRING, "string")
     type_word(mut out, mask, T_INTEGER, "integer")
     out
+}
+
+// Whether branch `i` refuses the object by its names or its tag. It then costs what applying the
+// branch would have. False decides nothing.
+fn refuses(
+    s: Schema,
+    group: Option[Split],
+    i: u64,
+    x: std.json.Json,
+    mut shown: Shown,
+    mut run: Run,
+    level: u64,
+) -> bool {
+    let (Some(names), Obj(ms)) = (view group, view x) else {
+        return false
+    }
+    let Some(g) = names.guards[i] else {
+        return false
+    }
+    let mut cost = g.steps + seq.len(ms)
+    if level + g.steps > s.depth || run.left < cost {
+        return false
+    }
+    if !shown.ready {
+        shown.ready = true
+        let mut next = 0u64
+        let mut first = true
+        for m in ms {
+            let name = text.as_string(m.key)
+            let place = if next < list.len(names.names) && names.names[next] == name {
+                next
+            } else if names.marks & mark(name) == 0 {
+                U64_MAX
+            } else {
+                option.unwrap_or(option.copied(map.get(names.places, name)), U64_MAX)
+            }
+            if place != U64_MAX {
+                shown.seen |= 1 << place
+                next = place + 1
+            }
+            if first {
+                shown.first = place
+                first = false
+            }
+        }
+    }
+    let missing = g.needed & ~shown.seen
+    if missing != 0 {
+        for place in g.needs {
+            cost += 1
+            if (missing >> place) & 1 != 0 {
+                break
+            }
+        }
+    } else {
+        cost += list.len(g.needs)
+        let mut refused = false
+        for (place, tag) in g.tags {
+            if place == shown.first {
+                let Some(VStr(wanted)) = s.nodes[tag].constant else {
+                    return false
+                }
+                // The member, the application of its subschema and the comparison.
+                cost += 3 + string.byte_len(wanted) / STRING_UNIT
+                for m in ms {
+                    refused = if let Str(t) = m.value {
+                        wanted != text.as_string(t)
+                    } else {
+                        false
+                    }
+                    break
+                }
+                break
+            }
+        }
+        if !refused {
+            return false
+        }
+    }
+    if run.left < cost {
+        return false
+    }
+    run.left -= cost
+    true
 }
 
 // Tries a branch of `anyOf`, `oneOf` or `not`. A bound still ends the whole check (JS-2).
@@ -1750,9 +1961,11 @@ fn keywords(
     }
     if list.len(node.any_of) != 0 {
         let mut found = false
+        let mut shown = Shown(ready: false, seen: 0, first: U64_MAX)
         let mut i: u64 = 0
         while i < list.len(node.any_of) && !found {
-            found = accepts(s, node.any_of[i], x, format, mut run, level + 1)?
+            found = !refuses(s, node.any_split, i, x, mut shown, mut run, level + 1)
+                && accepts(s, node.any_of[i], x, format, mut run, level + 1)?
             i += 1
         }
         if !found {
@@ -1766,10 +1979,14 @@ fn keywords(
     }
     if list.len(node.one_of) != 0 {
         let mut matched: u64 = 0
-        for branch in node.one_of {
-            if accepts(s, branch, x, format, mut run, level + 1)? {
+        let mut shown = Shown(ready: false, seen: 0, first: U64_MAX)
+        let mut i: u64 = 0
+        while i < list.len(node.one_of) {
+            if !refuses(s, node.one_split, i, x, mut shown, mut run, level + 1)
+                && accepts(s, node.one_of[i], x, format, mut run, level + 1)? {
                 matched += 1
             }
+            i += 1
         }
         if matched != 1 {
             return fails(
@@ -1802,11 +2019,19 @@ fn apply(
     mut run: Run,
     level: u64,
 ) -> Result[(), Stop] {
-    if level > s.depth {
-        return Error(Spent(Depth))
+    let mut here = at
+    let mut deep = level
+    loop {
+        if deep > s.depth {
+            return Error(Spent(Depth))
+        }
+        spend(mut run, 1)?
+        if !s.nodes[here].alias {
+            return keywords(s, s.nodes[here], x, format, mut run, deep)
+        }
+        here = option.unwrap_or(s.nodes[here].target, here)
+        deep += 1
     }
-    spend(mut run, 1)?
-    keywords(s, s.nodes[at], x, format, mut run, level)
 }
 
 /// JS-1. Applies a compiled schema to one value and reports the first error (JS-8).

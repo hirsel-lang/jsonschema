@@ -144,7 +144,21 @@ fn js2_nested_one_of_stops_at_work() -> Result[(), String] {
     want(run(pair, both, limits(64, 11), None), Valid, "object work 11")?
     want(run(pair, both, limits(64, 10), None), Spent(Work), "object work 10")?
     want(run(pair, "{\"a\":1}", limits(64, 6), None), Violated(""), "missing name work 6")?
-    want(run(pair, "{\"a\":1}", limits(64, 5), None), Spent(Work), "missing name work 5")
+    want(run(pair, "{\"a\":1}", limits(64, 5), None), Spent(Work), "missing name work 5")?
+    // Two or three values and the root. The branch `a` costs its `$ref`, its subschema, the
+    // members and two names. With `x` there, it also costs the first member, the application of
+    // its `const` and one comparison. The branch `b` costs two applications, the members, one
+    // name, the members again, and one application and comparison for the tag: 15 and 22 units.
+    let tagged =
+        "{\"oneOf\":[{\"$ref\":\"#/$defs/a\"},{\"$ref\":\"#/$defs/b\"}],\"$defs\":{\"a\":{\"required\":[\"kind\",\"x\"],\"properties\":{\"kind\":{\"const\":\"a\"}}},\"b\":{\"required\":[\"kind\"],\"properties\":{\"kind\":{\"const\":\"b\"}}}}}"
+    let long = "{\"kind\":\"b\",\"x\":1}"
+    want(run(tagged, "{\"kind\":\"b\"}", limits(64, 15), None), Valid, "missing tag member 15")?
+    want(run(tagged, "{\"kind\":\"b\"}", limits(64, 14), None), Spent(Work), "missing 14")?
+    want(run(tagged, long, limits(64, 22), None), Valid, "other tag 22")?
+    want(run(tagged, long, limits(64, 21), None), Spent(Work), "other tag 21")?
+    // The tag is applied at level 4, below the root, the `$ref` and its subschema.
+    want(run(tagged, long, limits(4, 22), None), Valid, "tag at level 4")?
+    want(run(tagged, long, limits(3, 22), None), Spent(Depth), "tag above level 3")
 }
 
 /// JS-5. A `$ref` that names another document is an invalid schema at the keyword.
