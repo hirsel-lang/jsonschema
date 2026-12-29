@@ -62,8 +62,17 @@ type Decimal: shareable + send {
     top: i64,
 }
 
-type Limit: shareable + send {
+// A number of at most 19 digits and no exponent: `digits` / 10^`places`. Zero is not negative.
+type Short: shareable + send {
+    negative: bool,
+    digits: u64,
+    places: u64,
+}
+
+// A number of the schema document. `short` is None when it does not fit one.
+type Number: shareable + send {
     spelling: String,
+    short: Option[Short],
     value: Decimal,
 }
 
@@ -77,22 +86,32 @@ type Value: shareable + send =
     VNull
     | VFalse
     | VTrue
-    | VNum(Decimal)
+    | VNum(Number)
     | VStr(String)
     | VArr(List[Value])
     | VObj(List[Pair])
 
+// A member name that `properties` or `required` holds, and its subschema in `properties`.
+type Name: shareable + send {
+    text: String,
+    child: Option[u64],
+}
+
 // One compiled subschema. Subschemas are named by their index in `Schema.nodes`.
 type Node: shareable + send {
     kind: u8,
+    // Whether it holds no const, enum, $ref, allOf, anyOf, oneOf or not.
+    bare: bool,
+    // Whether it is bare and holds no pattern or format either.
+    leaf: bool,
     typed: bool,
     types: u8,
     constant: Option[Value],
     choices: Option[List[Value]],
-    minimum: Option[Limit],
-    maximum: Option[Limit],
-    above: Option[Limit],
-    below: Option[Limit],
+    minimum: Option[Number],
+    maximum: Option[Number],
+    above: Option[Number],
+    below: Option[Number],
     min_length: Option[u64],
     max_length: Option[u64],
     pattern: Option[u64],
@@ -102,8 +121,15 @@ type Node: shareable + send {
     prefix: List[u64],
     items: Option[u64],
     required: List[String],
+    // The place in `names` of each required name. Those below 64 are also bits of `needed`.
+    needs: List[u64],
+    needed: u64,
     has_properties: bool,
-    properties: Map[String, u64],
+    // The names of `properties` in the order written, then the other required ones.
+    names: List[Name],
+    places: Map[String, u64],
+    // The `mark` of every name, to tell most other names without hashing them.
+    marks: u64,
     additional: Option[u64],
     target: Option[u64],
     all_of: List[u64],
@@ -170,6 +196,9 @@ fn byte_at(s: String, i: u64) -> u8 {
 fn exponent_fits(s: String) -> bool {
     let data = string.as_bytes(s)
     let size = list.len(data)
+    if size < 12 {
+        return true
+    }
     let Some(marker) = list.find_byte2(data, 0, size, b'e', b'E') else {
         return true
     }
@@ -233,6 +262,95 @@ fn to_decimal(s: String) -> Decimal {
     let width: i64 = int.narrow(list.len(digits))
     let top = scale + width
     Decimal(negative: minus, digits: take digits, scale, top)
+}
+
+const TENS: Inline[
+    u64,
+    19,
+] = [
+    1,
+    10,
+    100,
+    1000,
+    10000,
+    100000,
+    1000000,
+    10000000,
+    100000000,
+    1000000000,
+    10000000000,
+    100000000000,
+    1000000000000,
+    10000000000000,
+    100000000000000,
+    1000000000000000,
+    10000000000000000,
+    100000000000000000,
+    1000000000000000000,
+]
+
+// JS-7. Reads a JSON number without an exponent whose digits fit one word.
+fn to_short(s: String) -> Option[Short] {
+    let data = string.as_bytes(s)
+    let size = list.len(data)
+    let minus = data[0] == b'-'
+    let mut i: u64 = if minus {
+        1
+    } else {
+        0
+    }
+    if size - i > 19 {
+        return None
+    }
+    let mut digits = 0u64
+    let mut point = size
+    while i < size {
+        let digit = int.wrapping_sub(data[i], b'0')
+        if digit <= 9 {
+            digits = int.wrapping_add(int.wrapping_mul(digits, 10), int.widen(digit))
+        } else if data[i] == b'.' {
+            point = i + 1
+        } else {
+            return None
+        }
+        i += 1
+    }
+    Some(Short(negative: minus && digits != 0, digits, places: size - point))
+}
+
+fn number(s: String) -> Number {
+    Number(spelling: string.from(s), short: to_short(s), value: to_decimal(s))
+}
+
+// JS-7. Exact order of the number spelled `s`, whose short form is `short`, and `b`.
+fn order_of(s: String, short: Option[Short], b: Number) -> Order {
+    let (Some(x), Some(y)) = (short, b.short) else {
+        return compare(to_decimal(s), b.value)
+    }
+    short_order(x, y)
+}
+
+fn short_order(x: Short, y: Short) -> Order {
+    if x.negative != y.negative {
+        return if x.negative {
+            Less
+        } else {
+            Greater
+        }
+    }
+    let size = if x.places == y.places {
+        order.compare(x.digits, y.digits)
+    } else {
+        order.compare(
+            int.mul_wide(x.digits, TENS[y.places]),
+            int.mul_wide(y.digits, TENS[x.places]),
+        )
+    }
+    if x.negative {
+        order.reverse(size)
+    } else {
+        size
+    }
 }
 
 // JS-7. Exact order of two decimals.
@@ -313,6 +431,9 @@ fn repeats(x: std.json.Json) -> bool {
     let Obj(ms) = x else {
         return false
     }
+    if seq.len(ms) < 2 {
+        return false
+    }
     if seq.len(ms) > 64 {
         return std.json.has_duplicates(std.json.index(ms))
     }
@@ -324,17 +445,18 @@ fn repeats(x: std.json.Json) -> bool {
         let mut hash = size
         let mut i = 0u64
         while i < size {
-            let part: u64 = if size - i >= 8 {
-                list.word_le(name, i)
+            let part: u64 = if size >= 8 {
+                list.word_le(name, order.min(i, size - 8))
+            } else if size >= 4 {
+                let low: u32 = list.word_le(name, 0)
+                let high: u32 = list.word_le(name, size - 4)
+                (int.widen(low) << 32) | int.widen(high)
             } else {
-                int.widen(name[i])
+                let ends: u64 = int.widen(name[0]) << 8 | int.widen(name[size - 1])
+                ends << 8 | int.widen(name[size / 2])
             }
             hash = int.wrapping_mul(hash ^ part ^ (hash >> 32), 0x9e3779b97f4a7c15)
-            i += if size - i >= 8 {
-                8
-            } else {
-                1
-            }
+            i += 8
         }
         let mut at = hash >> 57
         while slots[at] != 0 {
@@ -349,6 +471,15 @@ fn repeats(x: std.json.Json) -> bool {
         slots[at] = seen
     }
     false
+}
+
+// Whether a value holds no other and can be judged. No exponent in 11 bytes has ten digits.
+fn settled(x: std.json.Json) -> bool {
+    match x {
+        Num(n) => string.byte_len(text.as_string(n)) < 12,
+        Null | False | True | Str(_) => true,
+        Arr(_) | Obj(_) => false,
+    }
 }
 
 // JS-7. Finds the first value that cannot be judged and leaves its pointer tokens last first.
@@ -367,6 +498,11 @@ fn scan(x: std.json.Json, mut path: String, mut left: u64) -> Scan {
         Arr(xs) => {
             let mut i: u64 = 0
             for v in xs {
+                if left != 0 && settled(v) {
+                    left -= 1
+                    i += 1
+                    continue
+                }
                 let inner = scan(v, mut path, mut left)
                 match take inner {
                     Clean => {},
@@ -385,6 +521,10 @@ fn scan(x: std.json.Json, mut path: String, mut left: u64) -> Scan {
                 return Flaw("the object has two members with the same name")
             }
             for m in ms {
+                if left != 0 && settled(m.value) {
+                    left -= 1
+                    continue
+                }
                 let inner = scan(m.value, mut path, mut left)
                 match take inner {
                     Clean => {},
@@ -406,7 +546,7 @@ fn own_value(x: std.json.Json) -> Value {
         Null => VNull,
         False => VFalse,
         True => VTrue,
-        Num(n) => VNum(to_decimal(text.as_string(n))),
+        Num(n) => VNum(number(text.as_string(n))),
         Str(s) => VStr(string.from(text.as_string(s))),
         Arr(xs) => {
             let mut out: List[Value] = list.new()
@@ -431,6 +571,8 @@ fn own_value(x: std.json.Json) -> Value {
 fn blank() -> Node {
     Node(
         kind: KIND_OBJECT,
+        bare: false,
+        leaf: false,
         typed: false,
         types: 0,
         constant: None,
@@ -448,8 +590,12 @@ fn blank() -> Node {
         prefix: list.new(),
         items: None,
         required: list.new(),
+        needs: list.new(),
+        needed: 0,
         has_properties: false,
-        properties: map.new(),
+        names: list.new(),
+        places: map.new(),
+        marks: 0,
         additional: None,
         target: None,
         all_of: list.new(),
@@ -503,11 +649,11 @@ fn type_name(x: std.json.Json, c: Compiler) -> Result[u8, Invalid] {
     Ok(bit)
 }
 
-fn limit(x: std.json.Json, c: Compiler) -> Result[Option[Limit], Invalid] {
+fn limit(x: std.json.Json, c: Compiler) -> Result[Option[Number], Invalid] {
     let Num(n) = x else {
         return Error(bad(c, "the value must be a number"))
     }
-    Ok(Some(Limit(spelling: string.from(text.as_string(n)), value: to_decimal(text.as_string(n)))))
+    Ok(Some(number(text.as_string(n))))
 }
 
 fn count(x: std.json.Json, c: Compiler) -> Result[Option[u64], Invalid] {
@@ -846,7 +992,9 @@ fn keyword(
                 let child = build(m.value, mut c, level + 1)?
                 string.truncate(mut c.path, base)
                 if k == "properties" {
-                    map.insert(mut node.properties, string.from(text.as_string(m.key)), child)
+                    let name = text.as_string(m.key)
+                    map.insert(mut node.places, string.from(name), list.len(node.names))
+                    list.push(mut node.names, Name(text: string.from(name), child: Some(child)))
                 }
             }
             if k == "properties" {
@@ -933,6 +1081,29 @@ fn build(x: std.json.Json, mut c: Compiler, level: u64) -> Result[u64, Invalid] 
             | std.json.Str(..)
             | std.json.Arr(..) => return Error(bad(c, "a schema must be an object or a boolean")),
     }
+    for name in node.required {
+        let next = list.len(node.names)
+        let place = option.unwrap_or(option.copied(map.get(node.places, name)), next)
+        if place == next {
+            map.insert(mut node.places, string.from(name), next)
+            list.push(mut node.names, Name(text: string.from(name), child: None))
+        }
+        if place < 64 {
+            node.needed |= 1 << place
+        }
+        list.push(mut node.needs, place)
+    }
+    for name in node.names {
+        node.marks |= mark(name.text)
+    }
+    let branches = list.len(node.all_of) + list.len(node.any_of) + list.len(node.one_of)
+    node
+        .bare = node.kind == KIND_OBJECT
+        && option.is_none(node.constant)
+        && option.is_none(node.choices)
+        && branches == 0
+        && node.negated == None
+    node.leaf = node.bare && node.pattern == None && option.is_none(node.format)
     let _ = list.set(mut c.nodes, here, take node)
     Ok(here)
 }
@@ -970,6 +1141,8 @@ pub fn compile(schema: std.json.Json, bounds: Bounds) -> Result[Schema, Invalid]
         }
         let at = c.pending[i].node
         c.nodes[at].target = Some(target)
+        c.nodes[at].bare = false
+        c.nodes[at].leaf = false
         i += 1
     }
     Ok(Schema(
@@ -990,9 +1163,9 @@ fn spend(mut run: Run, units: u64) -> Result[(), Stop] {
 }
 
 // Records the first violation at the current path, unless a branch is being tried.
-fn fails(mut run: Run, reason: String) -> Result[(), Stop] {
+fn fails(mut run: Run, reason: scoped fn() -> String) -> Result[(), Stop] {
     if run.quiet == 0 {
-        run.reason = string.from(reason)
+        run.reason = reason()
     }
     Error(Failed)
 }
@@ -1004,7 +1177,10 @@ fn equal(v: Value, x: std.json.Json, mut run: Run) -> Result[bool, Stop] {
         (VNull, Null) => Ok(true),
         (VFalse, False) => Ok(true),
         (VTrue, True) => Ok(true),
-        (VNum(d), Num(n)) => Ok(compare(d, to_decimal(text.as_string(n))) == Equal),
+        (VNum(d), Num(n)) => {
+            let spelling = text.as_string(n)
+            Ok(order_of(spelling, to_short(spelling), d) == Equal)
+        },
         (VStr(a), Str(b)) => {
             spend(mut run, string.byte_len(a) / STRING_UNIT)?
             Ok(a == text.as_string(b))
@@ -1107,6 +1283,55 @@ fn accepts(
     }
 }
 
+// Whether a leaf accepts a scalar for one unit. False decides nothing: `apply` then judges the
+// value and words the violation.
+fn passes(node: Node, x: std.json.Json) -> bool {
+    if !node.leaf {
+        return false
+    }
+    let types = if node.typed {
+        node.types
+    } else {
+        0xff
+    }
+    match x {
+        Num(n) => {
+            let spelling = text.as_string(n)
+            let Some(value) = to_short(spelling) else {
+                return false
+            }
+            if types & T_NUMBER == 0 && (types & T_INTEGER == 0 || value.places != 0) {
+                return false
+            }
+            within(value, node.minimum, Less, false)
+                && within(value, node.maximum, Greater, false)
+                && within(value, node.above, Greater, true)
+                && within(value, node.below, Less, true)
+        },
+        Str(t) => {
+            let size = string.byte_len(text.as_string(t))
+            types & T_STRING != 0
+                && size < STRING_UNIT
+                && option.unwrap_or(node.min_length, 0) <= int.div_ceil(size, 4)
+                && option.unwrap_or(node.max_length, U64_MAX) >= size
+        },
+        Null => types & T_NULL != 0,
+        False | True => types & T_BOOLEAN != 0,
+        Arr(_) | Obj(_) => false,
+    }
+}
+
+// Whether the order of `x` and a short limit is `side`, or is not when `wanted` is false.
+fn within(x: Short, limit: Option[Number], side: Order, wanted: bool) -> bool {
+    let Some(bound) = limit else {
+        return true
+    }
+    let Some(y) = bound.short else {
+        return false
+    }
+    (short_order(x, y) == side) == wanted
+}
+
 fn numbers(node: Node, spelling: String, mut run: Run) -> Result[(), Stop] {
     if option.is_none(node.minimum)
         && option.is_none(node.maximum)
@@ -1114,26 +1339,44 @@ fn numbers(node: Node, spelling: String, mut run: Run) -> Result[(), Stop] {
         && option.is_none(node.below) {
         return Ok(())
     }
-    let value = to_decimal(spelling)
+    let short = to_short(spelling)
     if let Some(low) = node.minimum {
-        if compare(value, low.value) == Less {
-            return fails(mut run, "the number is below the minimum \(low.spelling)")
+        if order_of(spelling, short, low) == Less {
+            return fails(
+                mut run,
+                scoped fn() -> String {
+                    "the number is below the minimum \(low.spelling)"
+                },
+            )
         }
     }
     if let Some(high) = node.maximum {
-        if compare(value, high.value) == Greater {
-            return fails(mut run, "the number is above the maximum \(high.spelling)")
+        if order_of(spelling, short, high) == Greater {
+            return fails(
+                mut run,
+                scoped fn() -> String {
+                    "the number is above the maximum \(high.spelling)"
+                },
+            )
         }
     }
     if let Some(floor) = node.above {
-        if compare(value, floor.value) != Greater {
-            return fails(mut run, "the number is not above the exclusive minimum \(floor.spelling)")
+        if order_of(spelling, short, floor) != Greater {
+            return fails(
+                mut run,
+                scoped fn() -> String {
+                    "the number is not above the exclusive minimum \(floor.spelling)"
+                },
+            )
         }
     }
     if let Some(ceiling) = node.below {
-        if compare(value, ceiling.value) != Less {
+        if order_of(spelling, short, ceiling) != Less {
             return fails(
-                mut run, "the number is not below the exclusive maximum \(ceiling.spelling)",
+                mut run,
+                scoped fn() -> String {
+                    "the number is not below the exclusive maximum \(ceiling.spelling)"
+                },
             )
         }
     }
@@ -1175,18 +1418,45 @@ fn strings(
 ) -> Result[(), Stop] {
     if node.min_length != None || node.max_length != None {
         spend(mut run, string.byte_len(s) / STRING_UNIT)?
+        // A code point takes one to four bytes, which often settles both limits.
+        let size = string.byte_len(s)
+        let least_fits = option.unwrap_or(node.min_length, 0) <= int.div_ceil(size, 4)
+        if least_fits && option.unwrap_or(node.max_length, U64_MAX) >= size {
+            return shapes(schema, node, s, format, mut run)
+        }
         let points = string.scalar_count(s)
         if let Some(least) = node.min_length {
             if points < least {
-                return fails(mut run, "the string has \(points) code points; minLength is \(least)")
+                return fails(
+                    mut run,
+                    scoped fn() -> String {
+                        "the string has \(points) code points; minLength is \(least)"
+                    },
+                )
             }
         }
         if let Some(most) = node.max_length {
             if points > most {
-                return fails(mut run, "the string has \(points) code points; maxLength is \(most)")
+                return fails(
+                    mut run,
+                    scoped fn() -> String {
+                        "the string has \(points) code points; maxLength is \(most)"
+                    },
+                )
             }
         }
     }
+    shapes(schema, node, s, format, mut run)
+}
+
+// Applies `pattern` and `format`.
+fn shapes(
+    schema: Schema,
+    node: Node,
+    s: String,
+    format: Option[scoped fn(String, String) -> bool],
+    mut run: Run,
+) -> Result[(), Stop] {
     if let Some(at) = node.pattern {
         let p = schema.patterns[at]
         let blocks = string.byte_len(s) / STRING_UNIT + 1
@@ -1197,13 +1467,23 @@ fn strings(
         }
         spend(mut run, units)?
         if !searches(mut run, p.re, at, s) {
-            return fails(mut run, "the string does not match the pattern `\(p.source)`")
+            return fails(
+                mut run,
+                scoped fn() -> String {
+                    "the string does not match the pattern `\(p.source)`"
+                },
+            )
         }
     }
     if let Some(name) = node.format {
         if let Some(valid) = format {
             if !valid(name, s) {
-                return fails(mut run, "the string is not a valid `\(name)`")
+                return fails(
+                    mut run,
+                    scoped fn() -> String {
+                        "the string is not a valid `\(name)`"
+                    },
+                )
             }
         }
     }
@@ -1221,12 +1501,22 @@ fn arrays(
     let size = seq.len(xs)
     if let Some(least) = node.min_items {
         if size < least {
-            return fails(mut run, "the array has \(size) items; minItems is \(least)")
+            return fails(
+                mut run,
+                scoped fn() -> String {
+                    "the array has \(size) items; minItems is \(least)"
+                },
+            )
         }
     }
     if let Some(most) = node.max_items {
         if size > most {
-            return fails(mut run, "the array has \(size) items; maxItems is \(most)")
+            return fails(
+                mut run,
+                scoped fn() -> String {
+                    "the array has \(size) items; maxItems is \(most)"
+                },
+            )
         }
     }
     let covered = list.len(node.prefix)
@@ -1243,6 +1533,11 @@ fn arrays(
         let Some(at) = rule else {
             return Ok(())
         }
+        if level < s.depth && run.left != 0 && passes(s.nodes[at], item) {
+            run.left -= 1
+            i += 1
+            continue
+        }
         if let Error(stop) = apply(s, at, item, format, mut run, level + 1) {
             if let (0, Failed) = (run.quiet, view stop) {
                 push_index(mut run.path, i)
@@ -1252,6 +1547,62 @@ fn arrays(
         i += 1
     }
     Ok(())
+}
+
+// One bit chosen by a name's length and first byte.
+fn mark(name: String) -> u64 {
+    let raw = string.as_bytes(name)
+    let size = list.len(raw)
+    if size == 0 {
+        return 1
+    }
+    1 << ((size * 7 + int.widen(raw[0])) & 63)
+}
+
+// The place of a member name in `node.names`, or U64_MAX. Members often come in the order of
+// the schema, so `next` is tried first.
+fn place_of(node: Node, name: String, next: u64) -> u64 {
+    if next < list.len(node.names) && node.names[next].text == name {
+        return next
+    }
+    if node.marks & mark(name) == 0 {
+        return U64_MAX
+    }
+    option.unwrap_or(option.copied(map.get(node.places, name)), U64_MAX)
+}
+
+// Pays for each required name up to the first one missing. `seen` holds the places below 64.
+fn required(node: Node, x: std.json.Json, seen: u64, mut run: Run) -> Result[(), Stop] {
+    let Obj(ms) = x else {
+        return Ok(())
+    }
+    let members = if list.len(node.names) > 64 {
+        Some(std.json.index(ms))
+    } else {
+        None
+    }
+    let mut i = 0u64
+    for place in node.needs {
+        if i == run.left {
+            break
+        }
+        let name = view node.required[i]
+        let found = match members {
+            Some(sorted) if place >= 64 => option.is_some(std.json.get(sorted, name)),
+            None | Some(..) => (seen >> place) & 1 != 0,
+        }
+        if !found {
+            spend(mut run, i + 1)?
+            return fails(
+                mut run,
+                scoped fn() -> String {
+                    "the required member `\(name)` is missing"
+                },
+            )
+        }
+        i += 1
+    }
+    spend(mut run, list.len(node.needs))
 }
 
 fn objects(
@@ -1265,37 +1616,55 @@ fn objects(
     let Obj(ms) = x else {
         return Ok(())
     }
+    // The place of each member's name plus one, or 0 when it is not known.
+    let mut known: Inline[u8, 64] = [0; 64]
     if list.len(node.required) != 0 {
         spend(mut run, seq.len(ms))?
-        // Sorting the members pays only for a long list of names.
-        let lookup = if list.len(node.required) > 16 {
-            Some(std.json.index(ms))
-        } else {
-            None
+        let mut seen = 0u64
+        let mut next = 0u64
+        let mut i = 0u64
+        for m in ms {
+            let place = place_of(node, text.as_string(m.key), next)
+            if place < 64 {
+                seen |= 1 << place
+                next = place + 1
+                if i < 64 {
+                    known[i] = int.narrow(next)
+                }
+            }
+            i += 1
         }
-        for name in node.required {
-            spend(mut run, 1)?
-            let found = match lookup {
-                Some(members) => option.is_some(std.json.get(members, name)),
-                None => option.is_some(std.json.find(ms, name)),
-            }
-            if !found {
-                return fails(mut run, "the required member `\(name)` is missing")
-            }
+        if node.needed & seen != node.needed || list.len(node.names) > 64 {
+            required(node, x, seen, mut run)?
+        } else {
+            spend(mut run, list.len(node.required))?
         }
     }
     if !node.has_properties && node.additional == None {
         return Ok(())
     }
+    let mut next = 0u64
+    let mut i = 0u64
     for m in ms {
         spend(mut run, 1)?
-        let named: Option[u64] = option.copied(map.get(node.properties, text.as_string(m.key)))
-        let rule: Option[u64] = if named != None {
-            named
+        let place = if i < 64 && known[i] != 0 {
+            int.widen(known[i]) - 1
         } else {
-            node.additional
+            place_of(node, text.as_string(m.key), next)
+        }
+        i += 1
+        let mut rule = node.additional
+        if place != U64_MAX {
+            next = place + 1
+            if let Some(child) = node.names[place].child {
+                rule = Some(child)
+            }
         }
         if let Some(at) = rule {
+            if level < s.depth && run.left != 0 && passes(s.nodes[at], m.value) {
+                run.left -= 1
+                continue
+            }
             if let Error(stop) = apply(s, at, m.value, format, mut run, level + 1) {
                 if let (0, Failed) = (run.quiet, view stop) {
                     std.json_schema.pointer_token(mut run.path, text.as_string(m.key))
@@ -1320,14 +1689,29 @@ fn keywords(
         return Ok(())
     }
     if node.kind == KIND_FALSE {
-        return fails(mut run, "the schema accepts no value here")
+        return fails(
+            mut run,
+            scoped fn() -> String {
+                "the schema accepts no value here"
+            },
+        )
     }
     if node.typed && !has_type(node.types, x) {
-        return fails(mut run, type_reason(node.types))
+        return fails(
+            mut run,
+            scoped fn() -> String {
+                type_reason(node.types)
+            },
+        )
     }
     if let Some(wanted) = node.constant {
         if !equal(wanted, x, mut run)? {
-            return fails(mut run, "the value is not the const value")
+            return fails(
+                mut run,
+                scoped fn() -> String {
+                    "the value is not the const value"
+                },
+            )
         }
     }
     if let Some(choices) = node.choices {
@@ -1338,7 +1722,12 @@ fn keywords(
             i += 1
         }
         if !found {
-            return fails(mut run, "the value is not one of the enum values")
+            return fails(
+                mut run,
+                scoped fn() -> String {
+                    "the value is not one of the enum values"
+                },
+            )
         }
     }
     match x {
@@ -1349,6 +1738,9 @@ fn keywords(
         },
         Obj(_) => objects(s, node, x, format, mut run, level)?,
         std.json.Null | std.json.False | std.json.True => {},
+    }
+    if node.bare {
+        return Ok(())
     }
     if let Some(target) = node.target {
         apply(s, target, x, format, mut run, level + 1)?
@@ -1364,7 +1756,12 @@ fn keywords(
             i += 1
         }
         if !found {
-            return fails(mut run, "no anyOf schema accepts the value")
+            return fails(
+                mut run,
+                scoped fn() -> String {
+                    "no anyOf schema accepts the value"
+                },
+            )
         }
     }
     if list.len(node.one_of) != 0 {
@@ -1375,12 +1772,22 @@ fn keywords(
             }
         }
         if matched != 1 {
-            return fails(mut run, "\(matched) oneOf schemas accept the value; exactly one must")
+            return fails(
+                mut run,
+                scoped fn() -> String {
+                    "\(matched) oneOf schemas accept the value; exactly one must"
+                },
+            )
         }
     }
     if let Some(refused) = node.negated {
         if accepts(s, refused, x, format, mut run, level + 1)? {
-            return fails(mut run, "the `not` schema accepts the value")
+            return fails(
+                mut run,
+                scoped fn() -> String {
+                    "the `not` schema accepts the value"
+                },
+            )
         }
     }
     Ok(())

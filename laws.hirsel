@@ -135,7 +135,16 @@ fn js2_nested_one_of_stops_at_work() -> Result[(), String] {
         Spent(Work),
         "six values, no application",
     )?
-    want(run("true", "[1,[2,3],4]", limits(64, 7), None), Valid, "six values and one application")
+    want(run("true", "[1,[2,3],4]", limits(64, 7), None), Valid, "six values and one application")?
+    // Three values, the root, two members and two names for `required`, two members for
+    // `properties` and the application to `a`: 11 units. Without `b` the last name fails after
+    // two values, the root, one member and two names: 6 units.
+    let pair = "{\"required\":[\"a\",\"b\"],\"properties\":{\"a\":{\"type\":\"number\"}}}"
+    let both = "{\"a\":1,\"b\":2}"
+    want(run(pair, both, limits(64, 11), None), Valid, "object work 11")?
+    want(run(pair, both, limits(64, 10), None), Spent(Work), "object work 10")?
+    want(run(pair, "{\"a\":1}", limits(64, 6), None), Violated(""), "missing name work 6")?
+    want(run(pair, "{\"a\":1}", limits(64, 5), None), Spent(Work), "missing name work 5")
 }
 
 /// JS-5. A `$ref` that names another document is an invalid schema at the keyword.
@@ -234,6 +243,43 @@ fn js8_first_error_path() -> Result[(), String] {
         run("{\"additionalProperties\":false}", "{\"x\":1}", jsonschema.defaults(), None),
         Violated("/x"),
         "forbidden member",
+    )?
+    // Names past the 64th are required and applied like the others.
+    let mut names: String = string.new()
+    let mut members: String = string.new()
+    for i in 0u64 .. 70 {
+        let comma = if i == 0 {
+            ""
+        } else {
+            ","
+        }
+        string.push(mut names, "\(comma)\"k\(i)\"")
+        string.push(mut members, "\(comma)\"k\(i)\":\(i)")
+    }
+    let wide = "{\"required\":[\(names)],\"properties\":{\"k69\":{\"maximum\":68.9}}}"
+    want(run(wide, "{\(members)}", jsonschema.defaults(), None), Violated("/k69"), "70th member")?
+    let short = string.slice(members, 0, string.byte_len(members) - 9)
+    want(run(wide, "{\(short)}", jsonschema.defaults(), None), Violated(""), "70th name missing")?
+    // Exact order across spellings of up to and over 19 digits.
+    want(
+        run(
+            "{\"items\":{\"exclusiveMaximum\":0.9999999999999999999}}",
+            "[0.999999999999999999,0.99999999999999999989,1.0]",
+            jsonschema.defaults(),
+            None,
+        ),
+        Violated("/2"),
+        "limits longer than a word",
+    )?
+    want(
+        run(
+            "{\"items\":{\"minimum\":-1.50,\"exclusiveMaximum\":18446744073709551616}}",
+            "[-1.5,-1.499999999999999999,18446744073709551615,-1.51]",
+            jsonschema.defaults(),
+            None,
+        ),
+        Violated("/3"),
+        "limits of different scales",
     )?
     want(
         run(
