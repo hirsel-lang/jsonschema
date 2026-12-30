@@ -200,10 +200,14 @@ fn judge(s: Schema, at: u32, x: std.json.Json, mut run: Run, level: u64, fresh: 
     }
     let mut look = look(fresh)
     let got = also(s, at, x, mut look, mut run, level)
-    if got == Yes && look.fresh && sweep(x, mut run) != Yes {
-        return Unsure
+    let Yes = got else {
+        return got
     }
-    got
+    if look.fresh {
+        sweep(x, mut run)
+    } else {
+        Yes
+    }
 }
 
 // Applies one more subschema to a value: its keywords in the order of JS-8 but for checks that are
@@ -258,7 +262,7 @@ fn also(
     }
     if node.value != NONE {
         let got = judge_value(s, here, x, mut look, mut run)
-        if got != Yes {
+        let Yes = got else {
             return got
         }
     }
@@ -303,11 +307,17 @@ fn also(
         },
         Null | False | True => Yes,
     }
-    if got != Yes || combo == NONE {
+    if combo == NONE {
+        return got
+    }
+    let Yes = got else {
         return got
     }
     let got = judge_all(s, combo, x, mut look, mut run, deep)
-    if got != Yes || rest == NONE {
+    if rest == NONE {
+        return got
+    }
+    let Yes = got else {
         return got
     }
     let left = below(size) & ~(look.marks | below(look.reach))
@@ -346,7 +356,7 @@ fn judge_value(
     }
     let value = s.nodes[wide(at)].value
     let got = verdict(is_constant(s, value, x, mut run))
-    if got != Yes {
+    let Yes = got else {
         return got
     }
     verdict(is_listed(s, value, x, mut run))
@@ -371,7 +381,7 @@ fn judge_rest(
         left &= left - 1
         if let Some(part) = part_of(x, i) {
             let got = judge(s, rest, part, mut run, level, false)
-            if got != Yes {
+            let Yes = got else {
                 return got
             }
         }
@@ -415,7 +425,7 @@ fn judge_items(
             return Unsure
         }
         let got = verdict(distinct(xs, mut run))
-        if got != Yes {
+        let Yes = got else {
             return got
         }
     }
@@ -435,7 +445,7 @@ fn judge_items(
             } else {
                 break
             }
-            if got != Yes {
+            let Yes = got else {
                 return got
             }
             i += 1
@@ -550,7 +560,7 @@ fn judge_names(s: Schema, at: u32, x: std.json.Json, mut run: Run, level: u64) -
         region r {
             let word = result.unwrap(std.json.parse(r, std.json.quote(name)))
             let got = judge(s, at, word, mut run, level, false)
-            if got != Yes {
+            let Yes = got else {
                 return got
             }
         }
@@ -580,13 +590,13 @@ fn judge_members(
     }
     if rule.links.count != 0 {
         let got = judge_links(s, rule.links, x, mut look, mut run)
-        if got != Yes {
+        let Yes = got else {
             return got
         }
     }
     if rule.naming != NONE {
         let got = judge_names(s, rule.naming, x, mut run, level)
-        if got != Yes {
+        let Yes = got else {
             return got
         }
     }
@@ -604,7 +614,7 @@ fn judge_members(
     }
     let mut kids: Kids = [NONE; 64]
     let got = meet(s, at, x, mut look, mut kids)
-    if got != Yes {
+    let Yes = got else {
         return got
     }
     let mut i = 0u64
@@ -633,7 +643,7 @@ fn judge_members(
         } else {
             Yes
         }
-        if got != Yes {
+        let Yes = got else {
             return got
         }
     }
@@ -876,25 +886,25 @@ fn judge_all(
     let combo = view s.combos[wide(at)]
     if combo.target != NONE {
         let got = also(s, combo.target, x, mut look, mut run, level)
-        if got != Yes {
+        let Yes = got else {
             return got
         }
     }
     if combo.dynamic != NONE {
         let got = also(s, combo.dynamic, x, mut look, mut run, level)
-        if got != Yes {
+        let Yes = got else {
             return got
         }
     }
     for i in wide(combo.all_of.start) .. wide(combo.all_of.start) + wide(combo.all_of.count) {
         let got = also(s, s.kids[i], x, mut look, mut run, level)
-        if got != Yes {
+        let Yes = got else {
             return got
         }
     }
     let size = size_of(x)
     if let Some(got) = chosen(s, combo.any_tag, x, mut look, mut run, level) {
-        if got != Yes {
+        let Yes = got else {
             return got
         }
     } else if combo.any_of.count != 0 {
@@ -916,7 +926,7 @@ fn judge_all(
         }
     }
     if let Some(got) = chosen(s, combo.one_tag, x, mut look, mut run, level) {
-        if got != Yes {
+        let Yes = got else {
             return got
         }
     } else if combo.one_of.count != 0 {
@@ -952,7 +962,7 @@ fn judge_all(
         }
         if next != NONE {
             let got = also(s, next, x, mut look, mut run, level)
-            if got != Yes {
+            let Yes = got else {
                 return got
             }
         }
@@ -971,7 +981,7 @@ fn judge_all(
         let link = view s.links[i]
         if find(s, look, ms, wide(link.name)) != U64_MAX {
             let got = also(s, link.child, x, mut look, mut run, level)
-            if got != Yes {
+            let Yes = got else {
                 return got
             }
         }
