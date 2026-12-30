@@ -15,10 +15,10 @@ type Look: plain {
     marks: u64,
     reach: u64,
     // The object rule that has met its members, or NONE. `met` has a bit for each name of the rule below
-    // the 64th that is there, and `spots` its place in the object.
+    // the 64th that is there, and `spots` its place in the object, or LATE.
     host: u32,
     met: u64,
-    spots: Inline[u32, 64],
+    spots: Inline[u16, 64],
 }
 
 fn look(fresh: bool) -> Look {
@@ -158,13 +158,20 @@ fn branch_of(
 // keep the place.
 fn spot(look: Look, place: u32) -> u64 {
     if place >= 64 {
+        return FAR
+    }
+    if (look.met >> wide(place)) & 1 == 0 {
+        return ABSENT
+    }
+    let at: u64 = int.widen(look.spots[wide(place)])
+    if at == LATE {
         FAR
-    } else if (look.met >> wide(place)) & 1 != 0 {
-        wide(look.spots[wide(place)])
     } else {
-        ABSENT
+        at
     }
 }
+
+const LATE: u64 = 0xffff
 
 const ABSENT: u64 = U64_MAX
 
@@ -642,7 +649,7 @@ fn judge_each(
         return Yes
     }
     let rule = view s.object_rules[wide(at)]
-    let fresh = look.fresh
+    let (fresh, track) = (look.fresh, look.track)
     let patterned = rule.patterns.count != 0
     let rows = wide(rule.rows)
     let shift: u64 = int.widen(rule.shift)
@@ -658,13 +665,15 @@ fn judge_each(
     // Two bits for each of the other members, by its name.
     let mut others = 0u64
     let mut again = 0u64
-    // Not 0 when two members may have the same name.
-    let mut twice = 0u64
-    let mut sizes = 0u64
+    // Whether two members may have the same name.
+    let mut twice = false
     let mut i = 0u64
     for m in ms {
         let key = key_of(text.as_string(m.key))
-        sizes |= key.size
+        // Only the exact pass counts the units of a long name.
+        if key.size >= STRING_UNIT {
+            return Unsure
+        }
         let hash = hash_of(key)
         let row = view s.rows[rows + (hash >> (shift & 63))]
         let mut child = other
@@ -680,31 +689,36 @@ fn judge_each(
         }
         if place < 64 {
             let bit = 1u64 << wide(place)
-            twice |= met & bit
+            if met & bit != 0 {
+                twice = true
+            }
             met |= bit
-            look.spots[wide(place)] = int.truncate(i)
+            look.spots[wide(place)] = int.truncate(order.min(i, LATE))
         } else {
             let (a, b) = (hash >> 58, (hash >> 52) & 63)
-            twice |= (others >> a) & (again >> b) & 1
+            if (others >> a) & (again >> b) & 1 != 0 {
+                twice = true
+            }
             others |= 1 << a
             again |= 1 << b
             if place != NONE && s.names[wide(rule.names.start) + wide(place)].required {
                 later += 1
             }
         }
-        let bit = 1u64 << (i & 63)
         i += 1
         let got = if patterned {
             match judge_matched(s, at, child, m, fresh, mut run, level) {
                 Ok(true) => {
-                    look.marks |= bit
+                    look.marks |= 1 << ((i - 1) & 63)
                     Yes
                 },
                 Ok(false) => Yes,
                 Error(got) => got,
             }
         } else if child != NONE {
-            look.marks |= bit
+            if track {
+                look.marks |= 1 << ((i - 1) & 63)
+            }
             judge(s, child, m.value, mut run, level, fresh)
         } else if fresh {
             sweep(m.value, mut run)
@@ -715,17 +729,13 @@ fn judge_each(
             return got
         }
     }
-    // Only the exact pass counts the units of a long name.
-    if sizes >= STRING_UNIT {
-        return Unsure
-    }
     look.host = at
     look.met = met
     let sooner: u64 = int.widen(int.count_ones(met & rule.needed))
     if sooner + later != wide(rule.needs.count) {
         return No
     }
-    if twice != 0 && fresh && repeats(x) {
+    if twice && fresh && repeats(x) {
         return Unsure
     }
     look.fresh = false
@@ -830,6 +840,9 @@ fn judge_named(
         }
         if known.child == NONE || at > worst {
             continue
+        }
+        if at == FAR {
+            return Unsure
         }
         let Some(value) = part_of(x, at) else {
             continue

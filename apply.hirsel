@@ -325,16 +325,24 @@ fn distinct(xs: IndexedSpan[std.json.Json], mut run: Run) -> Result[bool, Stop] 
         list.sort_ordered(mut order)
     }
     for i in 0 .. size {
+        let at = if size > PAIRS {
+            order[i].1
+        } else {
+            i
+        }
+        let Some(x) = indexed.get(xs, at) else {
+            break
+        }
         for j in i + 1 .. size {
-            let (a, b) = if size > PAIRS {
+            let at = if size > PAIRS {
                 if order[i].0 != order[j].0 {
                     break
                 }
-                (order[i].1, order[j].1)
+                order[j].1
             } else {
-                (i, j)
+                j
             }
-            let (Some(x), Some(y)) = (indexed.get(xs, a), indexed.get(xs, b)) else {
+            let Some(y) = indexed.get(xs, at) else {
                 break
             }
             if alike(x, y, mut run)? {
@@ -519,9 +527,10 @@ fn searches(s: Schema, at: u32, text: String, mut run: Run) -> Verdict {
                 },
             )
         },
-        Is(part, key) => return answer(
-            key_of(text) == key && (key.size <= 16 || text == text_of(s, part)),
-        ),
+        Is(
+            part,
+            key,
+        ) => return answer(key_of(text) == key && (key.size <= 16 || text == text_of(s, part))),
         Steps(table) => return answer(regex.dense_is_match(table, text)),
         Searches(re) => re,
     }

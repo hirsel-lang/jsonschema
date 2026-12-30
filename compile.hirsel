@@ -1244,13 +1244,17 @@ fn enter_links(mut c: Compiler, start: u64, seat: Seat, own: bool) {
     if seat.combo != NONE {
         runs[1] = c.s.combos[wide(seat.combo)].links
     }
+    if own {
+        for i in wide(runs[0].start) .. wide(runs[0].start) + wide(runs[0].count) {
+            c.s.object_rules[wide(seat.rule)].units += 1 + wide(c.s.links[i].needs.count)
+        }
+    }
     for run in runs {
         for i in wide(run.start) .. wide(run.start) + wide(run.count) {
             let link = c.s.links[i]
             let name = enter(mut c, start, link.name)
             if own {
                 c.s.links[i].name = int.narrow(start + name)
-                c.s.object_rules[wide(seat.rule)].units += 1 + wide(link.needs.count)
             }
             for j in wide(link.needs.start) .. wide(link.needs.start) + wide(link.needs.count) {
                 let need = enter(mut c, start, c.s.kids[j])
@@ -1305,8 +1309,10 @@ fn give_names(seats: List[Seat], at: u64, mut c: Compiler) -> u64 {
     let mut end = at + 1
     enter_links(mut c, start, seats[at], true)
     while end < list.len(seats) && c.s.object_rules[wide(seats[end].rule)].host == seats[at].rule {
-        enter_links(mut c, start, seats[end], false)
-        enter_names(mut c, start, seats[end], false)
+        if list.len(c.s.names) - start <= 64 {
+            enter_links(mut c, start, seats[end], false)
+            enter_names(mut c, start, seats[end], false)
+        }
         if list.len(c.s.names) - start > 64 {
             c.s.object_rules[wide(seats[end].rule)].host = NONE
         }
