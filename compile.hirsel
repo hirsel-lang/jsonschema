@@ -549,11 +549,12 @@ fn literal(source: String, whole: Span) -> Option[Search] {
         }
     }
     let part = Span(start: whole.start + 1, count: int.narrow(end - 1))
+    let key = bytes_key(list.slice(raw, 1, end))
     Some(
         if ends {
-            Is(part)
+            Is(part, key)
         } else {
-            Begins(part)
+            Begins(part, key)
         },
     )
 }

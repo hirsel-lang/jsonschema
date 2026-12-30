@@ -509,8 +509,19 @@ fn searches(s: Schema, at: u32, text: String, mut run: Run) -> Verdict {
         return Unsure
     }
     let re = match p.search {
-        Begins(part) => return answer(string.starts_with(text, text_of(s, part))),
-        Is(part) => return answer(text == text_of(s, part)),
+        Begins(part, key) => {
+            let raw = string.as_bytes(text)
+            return answer(
+                if key.size > 16 {
+                    string.starts_with(text, text_of(s, part))
+                } else {
+                    key.size <= list.len(raw) && bytes_key(list.slice(raw, 0, key.size)) == key
+                },
+            )
+        },
+        Is(part, key) => return answer(
+            key_of(text) == key && (key.size <= 16 || text == text_of(s, part)),
+        ),
         Steps(table) => return answer(regex.dense_is_match(table, text)),
         Searches(re) => re,
     }

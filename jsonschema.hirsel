@@ -263,8 +263,8 @@ const TABLE_LIMIT: u64 = 2048
 
 // How a pattern finds a match. `Begins` and `Is` compare a text with a literal.
 type Search: shareable + send =
-    Begins(Span)
-    | Is(Span)
+    Begins(Span, Key)
+    | Is(Span, Key)
     | Searches(regex.Regex)
     // The whole automaton of a small pattern. A search with it needs no scratch.
     | Steps(regex.Dense)
@@ -390,7 +390,10 @@ fn text_of(s: Schema, at: Span) -> View[String] in s {
 }
 
 fn key_of(text: String) -> Key {
-    let raw = string.as_bytes(text)
+    bytes_key(string.as_bytes(text))
+}
+
+fn bytes_key(raw: Bytes) -> Key {
     let size = list.len(raw)
     if size >= 8 {
         return Key(size, head: list.word_le(raw, 0), tail: list.word_le(raw, size - 8))

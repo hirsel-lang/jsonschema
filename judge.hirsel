@@ -361,7 +361,7 @@ fn also(s: Schema, at: u32, x: std.json.Json, mut look: Look, mut run: Run, leve
     let Yes = got else {
         return got
     }
-    let got = judge_all(s, combo, x, mut look, mut run, deep)
+    let got = judge_all(s, combo, x, size, mut look, mut run, deep)
     if rest == NONE {
         return got
     }
@@ -655,8 +655,9 @@ fn judge_each(
     // The names met below the 64th, and the count of the other required ones.
     let mut met = 0u64
     let mut later = 0u64
-    // A bit for each of the other members, by its name.
+    // Two bits for each of the other members, by its name.
     let mut others = 0u64
+    let mut again = 0u64
     // Not 0 when two members may have the same name.
     let mut twice = 0u64
     let mut sizes = 0u64
@@ -683,9 +684,10 @@ fn judge_each(
             met |= bit
             look.spots[wide(place)] = int.truncate(i)
         } else {
-            let bit = 1u64 << (hash >> 58)
-            twice |= others & bit
-            others |= bit
+            let (a, b) = (hash >> 58, (hash >> 52) & 63)
+            twice |= (others >> a) & (again >> b) & 1
+            others |= 1 << a
+            again |= 1 << b
             if place != NONE && s.names[wide(rule.names.start) + wide(place)].required {
                 later += 1
             }
@@ -872,6 +874,7 @@ fn judge_all(
     s: Schema,
     at: u32,
     x: std.json.Json,
+    size: u64,
     mut look: Look,
     mut run: Run,
     level: u64,
@@ -879,7 +882,7 @@ fn judge_all(
     let combo = view s.combos[wide(at)]
     // The entries of `dependentSchemas` whose names are there. The rule beside it has just been applied.
     let mut there = 0u64
-    if combo.links.count != 0 && size_of(x) != 0 {
+    if combo.links.count != 0 && size != 0 {
         if combo.links.count > 64 || look.host == NONE {
             return Unsure
         }
@@ -912,7 +915,6 @@ fn judge_all(
             return got
         }
     }
-    let size = size_of(x)
     if let Some(got) = chosen(s, combo.any_tag, x, mut look, mut run, level) {
         let Yes = got else {
             return got
