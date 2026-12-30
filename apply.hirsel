@@ -27,41 +27,36 @@ fn prints_equal(prints: Prints, print: u8) -> u64 {
     low | (high << 32)
 }
 
-fn show(ms: IndexedSpan[std.json.Member], mut prints: Prints) {
-    let mut i = 0u64
-    for m in ms {
-        if i < 64 {
-            prints[i] = print_of(key_of(text.as_string(m.key)))
-        }
-        i += 1
-    }
-}
-
-// Whether two of the members `among` have the same name.
-fn repeats(x: std.json.Json, prints: Prints, among: u64) -> bool {
+// Whether two members of an object have the same name.
+fn repeats(x: std.json.Json) -> bool {
     let Obj(ms) = x else {
         return false
     }
-    let mut rest = among
+    let size = seq.len(ms)
+    if size > 64 {
+        return std.json.has_duplicates(std.json.index(ms))
+    }
+    let mut prints: Prints = [0; 64]
     let mut tries = 64u64
-    while rest != 0 {
-        let at: u64 = int.widen(int.trailing_zeros(rest))
-        rest &= rest - 1
-        let mut like = prints_equal(prints, prints[at]) & rest
+    let mut i = 0u64
+    for m in ms {
+        let print = print_of(key_of(text.as_string(m.key)))
+        let mut like = prints_equal(prints, print) & below(i)
         while like != 0 {
             let other: u64 = int.widen(int.trailing_zeros(like))
             like &= like - 1
-            let (Some(a), Some(b)) = (indexed.get(ms, at), indexed.get(ms, other)) else {
-                break
-            }
-            if a.key == b.key {
-                return true
+            if let Some(before) = indexed.get(ms, other) {
+                if before.key == m.key {
+                    return true
+                }
             }
             tries -= 1
             if tries == 0 {
                 return std.json.has_duplicates(std.json.index(ms))
             }
         }
+        prints[i & 63] = print
+        i += 1
     }
     false
 }
@@ -109,17 +104,7 @@ fn scan(x: std.json.Json, mut path: String, mut left: u64, long: u64) -> Scan {
             Clean
         },
         Obj(ms) => {
-            let size = seq.len(ms)
-            let twice = if size > 64 {
-                std.json.has_duplicates(std.json.index(ms))
-            } else if size > 1 {
-                let mut prints: Prints = [0; 64]
-                show(ms, mut prints)
-                repeats(x, prints, below(size))
-            } else {
-                false
-            }
-            if twice {
+            if seq.len(ms) > 1 && repeats(x) {
                 return Flaw("the object has two members with the same name")
             }
             for m in ms {

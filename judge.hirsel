@@ -14,13 +14,15 @@ type Look: plain {
     track: bool,
     marks: u64,
     reach: u64,
-    // `prints` holds its members.
-    shown: bool,
-    prints: Prints,
+    // The object rule that has met its members, or NONE. `met` has a bit for each name of the rule below
+    // the 64th that is there, and `spots` its place in the object.
+    host: u32,
+    met: u64,
+    spots: Inline[u32, 64],
 }
 
 fn look(fresh: bool) -> Look {
-    Look(fresh, track: false, marks: 0, reach: 0, shown: false, prints: [0; 64])
+    Look(fresh, track: false, marks: 0, reach: 0, host: NONE, met: 0, spots: [0; 64])
 }
 
 fn paid(mut run: Run, units: u64) -> bool {
@@ -106,35 +108,67 @@ fn is_word(s: Schema, at: u32, word: String, mut run: Run) -> bool {
 const TAG_REACH: u64 = 8
 
 // The one branch that the tag of `x` does not refuse at `level`, or NONE when it refuses them all.
-fn branch_of(s: Schema, at: u32, x: std.json.Json, level: u64, mut run: Run) -> Option[u32] {
+fn branch_of(
+    s: Schema,
+    at: u32,
+    x: std.json.Json,
+    look: Look,
+    level: u64,
+    mut run: Run,
+) -> Option[u32] {
     let Obj(ms) = x else {
         return None
     }
     let tag = view s.tags[wide(at)]
     let mut i = 0u64
-    for m in ms {
-        let name = text.as_string(m.key)
-        if key_of(name) == tag.key && (tag.key.size <= 16 || name == text_of(s, tag.text)) {
-            let Str(t) = m.value else {
+    if tag.host != NONE && tag.host == look.host {
+        i = spot(look, tag.place)
+    } else {
+        for m in ms {
+            let name = text.as_string(m.key)
+            if key_of(name) == tag.key && (tag.key.size <= 16 || name == text_of(s, tag.text)) {
+                break
+            }
+            i += 1
+            if i == TAG_REACH {
                 return None
             }
-            let units = tag.cost + wide(tag.branches.count) * (2 * seq.len(ms) + 1)
-            if level + tag.levels > s.depth || !paid(mut run, units) {
-                return None
-            }
-            let found = s.slots[wide(tag.start) + slot_of(key_of(text.as_string(t)), tag.bits)]
-            if found == 0 {
-                return Some(NONE)
-            }
-            return Some(s.kids[wide(tag.branches.start) + int.widen(found) - 1])
-        }
-        i += 1
-        if !tag.alone || i == TAG_REACH {
-            break
         }
     }
-    None
+    if i != 0 && !tag.alone {
+        return None
+    }
+    let m = indexed.get(ms, i)?
+    let Str(t) = m.value else {
+        return None
+    }
+    let units = tag.cost + wide(tag.branches.count) * (2 * seq.len(ms) + 1)
+    if level + tag.levels > s.depth || !paid(mut run, units) {
+        return None
+    }
+    let found = s.slots[wide(tag.start) + slot_of(key_of(text.as_string(t)), tag.bits)]
+    if found == 0 {
+        Some(NONE)
+    } else {
+        Some(s.kids[wide(tag.branches.start) + int.widen(found) - 1])
+    }
 }
+
+// Where the object has the name at `place` of the rule that met it, or ABSENT, or FAR when the rule didn't
+// keep the place.
+fn spot(look: Look, place: u32) -> u64 {
+    if place >= 64 {
+        FAR
+    } else if (look.met >> wide(place)) & 1 != 0 {
+        wide(look.spots[wide(place)])
+    } else {
+        ABSENT
+    }
+}
+
+const ABSENT: u64 = U64_MAX
+
+const FAR: u64 = 18446744073709551614
 
 // Applies a subschema to a value that no other one has looked at.
 fn judge(s: Schema, at: u32, x: std.json.Json, mut run: Run, level: u64, fresh: bool) -> Verdict {
@@ -230,7 +264,7 @@ fn also(s: Schema, at: u32, x: std.json.Json, mut look: Look, mut run: Run, leve
         if node.fork == NONE {
             break
         }
-        let Some(branch) = branch_of(s, node.fork, x, deep, mut run) else {
+        let Some(branch) = branch_of(s, node.fork, x, look, deep, mut run) else {
             break
         }
         if branch == NONE {
@@ -244,28 +278,45 @@ fn also(s: Schema, at: u32, x: std.json.Json, mut look: Look, mut run: Run, leve
         Nothing => return No,
         Rules => {},
     }
-    if let Num(n) = x {
-        let word = text.as_string(n)
-        // No comparison takes a number that `scan` would refuse.
-        if look.fresh && !exponent_fits(word) || !paid(mut run, bytes_cost(word)) {
-            return Unsure
-        }
-        look.fresh = false
-    }
     let combo = node.combo
-    let rest = if combo == NONE {
-        NONE
-    } else {
-        rest_of(s, combo, x)
-    }
+    let mut rest = NONE
     let mut size = 0u64
-    if rest != NONE {
-        size = size_of(x)
-        if size > 63 || !paid(mut run, size) {
-            return Unsure
-        }
+    let kind = match x {
+        Null => T_NULL,
+        False | True => T_BOOLEAN,
+        Str(_) => T_STRING,
+        Num(n) => {
+            let word = text.as_string(n)
+            // No comparison takes a number that `scan` would refuse.
+            if look.fresh && !exponent_fits(word) || !paid(mut run, bytes_cost(word)) {
+                return Unsure
+            }
+            look.fresh = false
+            if node.types & (T_NUMBER | T_INTEGER) == T_INTEGER && is_integer(word) {
+                T_INTEGER
+            } else {
+                T_NUMBER
+            }
+        },
+        Arr(xs) => {
+            size = seq.len(xs)
+            if combo != NONE {
+                rest = s.combos[wide(combo)].rest_items
+            }
+            T_ARRAY
+        },
+        Obj(ms) => {
+            size = seq.len(ms)
+            if combo != NONE {
+                rest = s.combos[wide(combo)].rest_members
+            }
+            T_OBJECT
+        },
     }
-    if node.typed && !has_type(node.types, x) {
+    if rest != NONE && (size > 63 || !paid(mut run, size)) {
+        return Unsure
+    }
+    if node.types & kind == 0 {
         return No
     }
     if node.value != NONE {
@@ -481,55 +532,36 @@ fn judge_items(
     }
 }
 
-// The place in an object of at most 64 members of the name at `at` in `Schema.names`, or U64_MAX.
-fn find(s: Schema, look: Look, ms: IndexedSpan[std.json.Member], at: u64) -> u64 {
-    let known = view s.names[at]
-    let mut like = prints_equal(look.prints, known.print) & below(seq.len(ms))
-    while like != 0 {
-        let i: u64 = int.widen(int.trailing_zeros(like))
-        like &= like - 1
-        if let Some(m) = indexed.get(ms, i) {
-            let word = text.as_string(m.key)
-            let key = key_of(word)
-            if key == known.key && (key.size <= 16 || text_of(s, known.text) == word) {
-                return i
-            }
-        }
-    }
-    U64_MAX
-}
-
-fn shown(ms: IndexedSpan[std.json.Member], mut look: Look) {
-    if !look.shown {
-        show(ms, mut look.prints)
-        look.shown = true
-    }
-}
-
 // Whether each name of `dependentRequired` that is there has the names it asks for.
-fn judge_links(s: Schema, links: Span, x: std.json.Json, mut look: Look, mut run: Run) -> Verdict {
-    let Obj(ms) = x else {
-        return Yes
-    }
-    if seq.len(ms) > 64 {
-        return Unsure
-    }
-    shown(ms, mut look)
-    for i in wide(links.start) .. wide(links.start) + wide(links.count) {
+fn judge_links(s: Schema, at: u32, look: Look) -> Verdict {
+    let rule = view s.object_rules[wide(at)]
+    for i in wide(rule.links.start) .. wide(rule.links.start) + wide(rule.links.count) {
         let link = view s.links[i]
-        if !paid(mut run, 1 + wide(link.needs.count)) {
-            return Unsure
-        }
-        if find(s, look, ms, wide(link.name)) == U64_MAX {
+        let found = spot(look, place_in(s, at, link.name, look))
+        if found == ABSENT {
             continue
         }
         for j in wide(link.needs.start) .. wide(link.needs.start) + wide(link.needs.count) {
-            if find(s, look, ms, wide(s.kids[j])) == U64_MAX {
+            let needed = spot(look, place_in(s, at, s.kids[j], look))
+            if found == FAR || needed == FAR {
+                return Unsure
+            }
+            if needed == ABSENT {
                 return No
             }
         }
     }
     Yes
+}
+
+// The place of a name, by its place in `Schema.names`, in the rule that met the object: the rule at `at`
+// or its host.
+fn place_in(s: Schema, at: u32, name: u32, look: Look) -> u32 {
+    if look.host == at {
+        name - s.object_rules[wide(at)].names.start
+    } else {
+        s.names[wide(name)].host
+    }
 }
 
 // Applies `propertyNames`.
@@ -570,14 +602,8 @@ fn judge_members(
         return No
     }
     // The units but those that a member costs by its subschema.
-    if !paid(mut run, size * 2 + wide(rule.needs.count)) {
+    if !paid(mut run, size * 2 + rule.units) {
         return Unsure
-    }
-    if rule.links.count != 0 {
-        let got = judge_links(s, rule.links, x, mut look, mut run)
-        let Yes = got else {
-            return got
-        }
     }
     if rule.naming != NONE {
         let got = judge_names(s, rule.naming, x, mut run, level)
@@ -585,74 +611,47 @@ fn judge_members(
             return got
         }
     }
-    if !rule.applies && rule.needs.count == 0 {
+    if !rule.applies && rule.names.count == 0 {
         return Yes
     }
-    let fresh = look.fresh
-    let patterned = rule.patterns.count != 0
-    if !fresh
-        && !patterned
-        && rule.additional == NONE
-        && size <= 64
-        && wide(rule.names.count) <= 8 + size {
-        return judge_named(s, at, x, mut look, mut run, level)
+    let got = if rule.host != NONE && rule.host == look.host {
+        judge_named(s, at, x, mut look, mut run, level)
+    } else {
+        judge_each(s, at, x, mut look, mut run, level)
     }
-    let mut kids: Kids = [NONE; 64]
-    let got = meet(s, at, x, mut look, mut kids)
     let Yes = got else {
         return got
     }
-    let mut i = 0u64
-    for m in ms {
-        let bit = 1u64 << (i & 63)
-        let child = if i < 64 {
-            kids[i]
-        } else {
-            asked(s, at, m).1
-        }
-        i += 1
-        let got = if patterned {
-            match judge_matched(s, at, child, m, fresh, mut run, level) {
-                Ok(true) => {
-                    look.marks |= bit
-                    Yes
-                },
-                Ok(false) => Yes,
-                Error(got) => got,
-            }
-        } else if child != NONE {
-            look.marks |= bit
-            judge(s, child, m.value, mut run, level, fresh)
-        } else if fresh {
-            sweep(m.value, mut run)
-        } else {
-            Yes
-        }
-        let Yes = got else {
-            return got
-        }
+    if rule.links.count == 0 {
+        Yes
+    } else {
+        judge_links(s, at, look)
     }
-    look.fresh = false
-    Yes
 }
 
-// The subschema of each member of an object below the 64th.
-type Kids = Inline[u32, 64]
-
-// Finds the subschemas of the members, but for those of patterns, and shows the names. Yes says that
-// every required name is there, and that no name is there twice when the object is fresh.
-fn meet(s: Schema, at: u32, x: std.json.Json, mut look: Look, mut kids: Kids) -> Verdict {
+// Applies the subschemas for the members one by one, and notes where the names of the rule are.
+fn judge_each(
+    s: Schema,
+    at: u32,
+    x: std.json.Json,
+    mut look: Look,
+    mut run: Run,
+    level: u64,
+) -> Verdict {
     let Obj(ms) = x else {
         return Yes
     }
     let rule = view s.object_rules[wide(at)]
+    let fresh = look.fresh
+    let patterned = rule.patterns.count != 0
     let rows = wide(rule.rows)
     let shift: u64 = int.widen(rule.shift)
-    let other = if rule.patterns.count != 0 {
+    let other = if patterned {
         NONE
     } else {
         rule.additional
     }
+    look.host = NONE
     // The names met below the 64th, and the count of the other required ones.
     let mut met = 0u64
     let mut later = 0u64
@@ -682,6 +681,7 @@ fn meet(s: Schema, at: u32, x: std.json.Json, mut look: Look, mut kids: Kids) ->
             let bit = 1u64 << wide(place)
             twice |= met & bit
             met |= bit
+            look.spots[wide(place)] = int.truncate(i)
         } else {
             let bit = 1u64 << (hash >> 58)
             twice |= others & bit
@@ -690,31 +690,43 @@ fn meet(s: Schema, at: u32, x: std.json.Json, mut look: Look, mut kids: Kids) ->
                 later += 1
             }
         }
-        if i < 64 {
-            look.prints[i] = int.truncate(hash >> 56)
-            kids[i] = child
-        }
+        let bit = 1u64 << (i & 63)
         i += 1
+        let got = if patterned {
+            match judge_matched(s, at, child, m, fresh, mut run, level) {
+                Ok(true) => {
+                    look.marks |= bit
+                    Yes
+                },
+                Ok(false) => Yes,
+                Error(got) => got,
+            }
+        } else if child != NONE {
+            look.marks |= bit
+            judge(s, child, m.value, mut run, level, fresh)
+        } else if fresh {
+            sweep(m.value, mut run)
+        } else {
+            continue
+        }
+        let Yes = got else {
+            return got
+        }
     }
     // Only the exact pass counts the units of a long name.
     if sizes >= STRING_UNIT {
         return Unsure
     }
-    look.shown = i <= 64
+    look.host = at
+    look.met = met
     let sooner: u64 = int.widen(int.count_ones(met & rule.needed))
     if sooner + later != wide(rule.needs.count) {
         return No
     }
-    if twice != 0 && look.fresh {
-        let same = if i > 64 {
-            std.json.has_duplicates(std.json.index(ms))
-        } else {
-            repeats(x, look.prints, below(i))
-        }
-        if same {
-            return Unsure
-        }
+    if twice != 0 && fresh && repeats(x) {
+        return Unsure
     }
+    look.fresh = false
     Yes
 }
 
@@ -794,7 +806,7 @@ fn judge_matched(
     Ok(rule.additional != NONE)
 }
 
-// Looks up the few names of a rule in an object that is known to be clean.
+// Applies the subschemas of a guest: `look` has the places of its names.
 fn judge_named(
     s: Schema,
     at: u32,
@@ -803,29 +815,25 @@ fn judge_named(
     mut run: Run,
     level: u64,
 ) -> Verdict {
-    let Obj(ms) = x else {
-        return Yes
-    }
     let rule = view s.object_rules[wide(at)]
-    shown(ms, mut look)
     let mut missing = false
     // The first member that is refused. Only those before it can still reach a bound.
     let mut worst = U64_MAX
     for i in wide(rule.names.start) .. wide(rule.names.start) + wide(rule.names.count) {
         let known = view s.names[i]
-        let at = find(s, look, ms, i)
-        if at == U64_MAX {
+        let at = spot(look, known.host)
+        if at == ABSENT {
             missing = missing || known.required
             continue
         }
         if known.child == NONE || at > worst {
             continue
         }
-        let Some(m) = indexed.get(ms, at) else {
+        let Some(value) = part_of(x, at) else {
             continue
         }
-        look.marks |= 1 << at
-        match judge(s, known.child, m.value, mut run, level, false) {
+        look.marks |= 1 << (at & 63)
+        match judge(s, known.child, value, mut run, level, false) {
             Yes => {},
             No => {
                 worst = at
@@ -852,7 +860,7 @@ fn chosen(
     if tag == NONE {
         return None
     }
-    let only = branch_of(s, tag, x, level, mut run)?
+    let only = branch_of(s, tag, x, look, level, mut run)?
     if only == NONE {
         return Some(No)
     }
@@ -869,6 +877,23 @@ fn judge_all(
     level: u64,
 ) -> Verdict {
     let combo = view s.combos[wide(at)]
+    // The entries of `dependentSchemas` whose names are there. The rule beside it has just been applied.
+    let mut there = 0u64
+    if combo.links.count != 0 && size_of(x) != 0 {
+        if combo.links.count > 64 || look.host == NONE {
+            return Unsure
+        }
+        for i in 0 .. wide(combo.links.count) {
+            let name = s.links[wide(combo.links.start) + i].name
+            let found = spot(look, place_in(s, combo.object, name, look))
+            if found == FAR {
+                return Unsure
+            }
+            if found != ABSENT {
+                there |= 1 << i
+            }
+        }
+    }
     if combo.target != NONE {
         let got = also(s, combo.target, x, mut look, mut run, level)
         let Yes = got else {
@@ -952,23 +977,21 @@ fn judge_all(
             }
         }
     }
-    let Obj(ms) = x else {
+    let Obj(_) = x else {
         return Yes
     }
     if combo.links.count == 0 {
         return Yes
     }
-    if size > 64 || !paid(mut run, size + wide(combo.links.count)) {
+    if !paid(mut run, size + wide(combo.links.count)) {
         return Unsure
     }
-    shown(ms, mut look)
-    for i in wide(combo.links.start) .. wide(combo.links.start) + wide(combo.links.count) {
-        let link = view s.links[i]
-        if find(s, look, ms, wide(link.name)) != U64_MAX {
-            let got = also(s, link.child, x, mut look, mut run, level)
-            let Yes = got else {
-                return got
-            }
+    while there != 0 {
+        let i: u64 = int.widen(int.trailing_zeros(there))
+        there &= there - 1
+        let got = also(s, s.links[wide(combo.links.start) + i].child, x, mut look, mut run, level)
+        let Yes = got else {
+            return got
         }
     }
     Yes

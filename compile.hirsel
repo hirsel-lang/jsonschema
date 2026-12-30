@@ -19,12 +19,13 @@ type Pending {
     path: String,
 }
 
-// A member name that any schema object of the document names. `place` is its place, plus one, among the
-// names of the schema object at hand.
+// A member name of the document. `place` is its place, plus one, among the names of the rule at hand, and
+// `host` that among the names of its host.
 type Symbol: plain {
     key: Key,
     text: Span,
     place: u32,
+    host: u32,
 }
 
 type Compiler {
@@ -37,13 +38,17 @@ type Compiler {
     known: List[Symbol],
     // The symbols in `required` and `dependentRequired` lists.
     wanted: List[u32],
+    // The symbol and the subschema of each member of a `properties`.
+    drafts: List[(u32, u32)],
+    // The symbols of the names that `enter` put for the rule at hand.
+    entered: List[u32],
     sources: Map[String, u32],
     path: String,
     depth: u64,
 }
 
-// One schema object while its members are read. `has` tells which rules it needs. Until `finish`,
-// `object.needs` is a run of `Compiler.wanted`.
+// One schema object while its members are read. `has` tells which rules it needs. Until `settle`, a name
+// is a symbol: `object.names` is a run of `Compiler.drafts` and `object.needs` one of `Compiler.wanted`.
 type Draft: plain {
     here: u32,
     has: u8,
@@ -59,6 +64,8 @@ type Draft: plain {
 const EMPTY: Span = Span(start: 0, count: 0)
 
 const NO_COMBO: Combo = Combo(
+    object: NONE,
+    host: NONE,
     target: NONE,
     dynamic: NONE,
     all_of: EMPTY,
@@ -142,10 +149,12 @@ fn blank(here: u32) -> Draft {
             needs: EMPTY,
             needed: 0,
             links: EMPTY,
+            units: 0,
             applies: false,
             additional: NONE,
             patterns: EMPTY,
             naming: NONE,
+            host: NONE,
         ),
         combo: NO_COMBO,
     )
@@ -248,20 +257,8 @@ fn symbol_of(mut c: Compiler, name: String) -> u32 {
     let at = next_in(c.known)
     map.insert(mut c.symbols, string.from(name), at)
     let word = keep(mut c.s, name)
-    list.push(mut c.known, Symbol(key: key_of(name), text: word, place: 0))
+    list.push(mut c.known, Symbol(key: key_of(name), text: word, place: 0, host: 0))
     at
-}
-
-fn new_name(c: Compiler, symbol: u32, child: u32) -> Name {
-    let known = c.known[wide(symbol)]
-    Name(
-        key: known.key,
-        text: known.text,
-        symbol,
-        child,
-        required: false,
-        print: print_of(known.key),
-    )
 }
 
 fn type_bit(name: String) -> u8 {
@@ -635,12 +632,6 @@ fn pattern(source: String, mut c: Compiler) -> Result[u32, Invalid] {
     Ok(at)
 }
 
-fn put_name(mut c: Compiler, symbol: u32) -> u32 {
-    let at = next_in(c.s.names)
-    list.push(mut c.s.names, new_name(c, symbol, NONE))
-    at
-}
-
 fn string_value(v: std.json.Json, c: Compiler) -> Result[View[String], Invalid] in v {
     let Str(t) = v else {
         return Error(bad(c, "the value must be a string"))
@@ -806,12 +797,9 @@ fn keyword(
                 string.truncate(mut c.path, base)
                 let needs = reserve(mut c, wide(asked.count))
                 for i in 0 .. wide(asked.count) {
-                    let symbol = c.wanted[wide(asked.start) + i]
-                    let place = put_name(mut c, symbol)
-                    c.s.kids[wide(needs.start) + i] = place
+                    c.s.kids[wide(needs.start) + i] = c.wanted[wide(asked.start) + i]
                 }
-                let symbol = symbol_of(mut c, text.as_string(m.key))
-                let name = put_name(mut c, symbol)
+                let name = symbol_of(mut c, text.as_string(m.key))
                 list.push(mut c.s.links, Link(name, needs, child: NONE))
             }
         },
@@ -825,16 +813,16 @@ fn keyword(
             let Obj(ms) = v else {
                 return Error(not_schemas(c))
             }
-            let start = next_in(c.s.names)
+            let start = next_in(c.drafts)
             d.object.names = Span(start, count: int.narrow(seq.len(ms)))
             for m in ms {
                 let symbol = symbol_of(mut c, text.as_string(m.key))
-                let _ = put_name(mut c, symbol)
+                list.push(mut c.drafts, (symbol, NONE))
             }
             let mut at = wide(start)
             for m in ms {
                 let child = member_schema(m, mut c, level)?
-                c.s.names[at].child = child
+                c.drafts[at].1 = child
                 at += 1
             }
         },
@@ -929,7 +917,7 @@ fn keyword(
             d.combo.other = build(v, mut c, level + 1)?
         },
         "dependentSchemas" => {
-            d.has |= HAS_COMBO
+            d.has |= HAS_COMBO | HAS_OBJECT
             let Obj(ms) = v else {
                 return Error(not_schemas(c))
             }
@@ -938,8 +926,7 @@ fn keyword(
             list.fill(mut c.s.links, seq.len(ms), Link(name: NONE, needs: EMPTY, child: NONE))
             let mut at = wide(start)
             for m in ms {
-                let symbol = symbol_of(mut c, text.as_string(m.key))
-                let name = put_name(mut c, symbol)
+                let name = symbol_of(mut c, text.as_string(m.key))
                 let child = member_schema(m, mut c, level)?
                 c.s.links[at] = Link(name, needs: EMPTY, child)
                 at += 1
@@ -1048,11 +1035,11 @@ fn finish(mut d: Draft, mut c: Compiler) {
         list.push(mut c.s.array_rules, d.array)
     }
     if d.has & HAS_OBJECT != 0 {
-        join_names(mut d.object, mut c)
         d.node.object = next_in(c.s.object_rules)
         list.push(mut c.s.object_rules, d.object)
     }
     if d.has & HAS_COMBO != 0 {
+        d.combo.object = d.node.object
         d.node.combo = next_in(c.s.combos)
         list.push(mut c.s.combos, d.combo)
     } else {
@@ -1157,62 +1144,210 @@ fn words(rule: ValueRule, mut s: Schema) -> Span {
     Span(start, count: int.narrow(count))
 }
 
-// Puts the names of `required` beside those of `properties`.
-fn join_names(mut rule: ObjectRule, mut c: Compiler) {
-    let first = wide(rule.names.start)
-    let mut count = wide(rule.names.count)
-    for i in 0 .. count {
-        let symbol = c.s.names[first + i].symbol
-        c.known[wide(symbol)].place = int.narrow(i + 1)
-    }
-    let asked = rule.needs
-    let mut start = first
-    if first + count != list.len(c.s.names) && asked.count != 0 {
-        start = list.len(c.s.names)
-        for i in 0 .. count {
-            let name = c.s.names[first + i]
-            list.push(mut c.s.names, name)
+// One object rule on the way through the schemas for one value, and the combo beside it.
+type Seat: plain {
+    rule: u32,
+    combo: u32,
+}
+
+// Gives each object rule its names.
+fn settle(mut c: Compiler) {
+    let mut inner: List[bool] = list.new()
+    list.fill(mut inner, list.len(c.s.nodes), false)
+    for i in 0 .. list.len(c.s.combos) {
+        for at in within(c.s, c.s.combos[i]) {
+            inner[wide(at)] = true
         }
     }
-    let needs = reserve(mut c, wide(asked.count))
-    for i in 0 .. wide(asked.count) {
-        let symbol = c.wanted[wide(asked.start) + i]
-        let mut place = wide(c.known[wide(symbol)].place)
-        if place == 0 {
-            let _ = put_name(mut c, symbol)
-            count += 1
-            place = count
-            c.known[wide(symbol)].place = int.narrow(place)
-        }
-        c.s.names[start + place - 1].required = true
-        c.s.kids[wide(needs.start) + i] = int.narrow(place - 1)
-        if place <= 64 {
-            rule.needed |= 1 << (place - 1)
+    let mut seats: List[Seat] = list.new()
+    for i in 0 .. list.len(inner) {
+        if !inner[i] {
+            let mut host = NONE
+            seat(int.narrow(i), mut c, mut host, mut seats)
         }
     }
-    for i in 0 .. count {
-        let name = c.s.names[start + i]
-        c.known[wide(name.symbol)].place = 0
+    let mut at = 0u64
+    while at < list.len(seats) {
+        at = give_names(seats, at, mut c)
     }
-    rule.names = Span(start: int.narrow(start), count: int.narrow(count))
-    rule.needs = needs
-    if spread(mut rule, mut c.s) {
-        let mut places: List[u32] = list.new()
-        for i in 0 .. count {
-            list.push(mut places, int.narrow(i))
+}
+
+// The subschemas in a combo that apply to the same value, in the order in which they are tried.
+fn within(s: Schema, combo: Combo) -> List[u32] {
+    let mut out: List[u32] = list.new()
+    for run in [combo.all_of, combo.any_of, combo.one_of] {
+        for i in wide(run.start) .. wide(run.start) + wide(run.count) {
+            list.push(mut out, s.kids[i])
         }
-        let s = view c.s
-        list.sort_stable(
-            mut places,
-            scoped fn(a: u32, b: u32) -> Order {
-                let x = s.names[start + wide(a)]
-                let y = s.names[start + wide(b)]
-                compare_names(x.key, text_of(s, x.text), y.key, text_of(s, y.text))
-            },
-        )
-        rule.sorted = next_in(c.s.sorted)
-        list.append(mut c.s.sorted, places)
     }
+    for at in [combo.negated, combo.test, combo.then, combo.other] {
+        if at != NONE {
+            list.push(mut out, at)
+        }
+    }
+    for i in wide(combo.links.start) .. wide(combo.links.start) + wide(combo.links.count) {
+        list.push(mut out, s.links[i].child)
+    }
+    out
+}
+
+// Seats the object rules of a node and of those within it. A rule that needs each member by itself, or
+// that comes first, is the `host` of those after it.
+fn seat(at: u32, mut c: Compiler, mut host: u32, mut seats: List[Seat]) {
+    let node = c.s.nodes[wide(at)]
+    if node.object != NONE {
+        list.push(mut seats, Seat(rule: node.object, combo: node.combo))
+        let rule = wide(node.object)
+        if host == NONE
+            || c.s.object_rules[rule].patterns.count != 0
+            || c.s.object_rules[rule].additional != NONE {
+            host = node.object
+        } else {
+            c.s.object_rules[rule].host = host
+        }
+    }
+    if node.combo != NONE {
+        c.s.combos[wide(node.combo)].host = host
+        for kid in within(c.s, c.s.combos[wide(node.combo)]) {
+            seat(kid, mut c, mut host, mut seats)
+        }
+    }
+}
+
+// The place of a symbol among the names from `start` on, where it is put if it has none.
+fn enter(mut c: Compiler, start: u64, symbol: u32) -> u64 {
+    let known = c.known[wide(symbol)]
+    if known.place != 0 {
+        return wide(known.place) - 1
+    }
+    let place = list.len(c.s.names) - start
+    c.known[wide(symbol)].place = int.narrow(place + 1)
+    list.push(mut c.entered, symbol)
+    list.push(
+        mut c.s.names,
+        Name(
+            key: known.key,
+            text: known.text,
+            child: NONE,
+            required: false,
+            host: int.wrapping_sub(known.host, 1),
+        ),
+    )
+    place
+}
+
+// Enters the names of `dependentRequired` and `dependentSchemas`. When the rule is `own`, the links then
+// lead to them.
+fn enter_links(mut c: Compiler, start: u64, seat: Seat, own: bool) {
+    let mut runs = [c.s.object_rules[wide(seat.rule)].links, EMPTY]
+    if seat.combo != NONE {
+        runs[1] = c.s.combos[wide(seat.combo)].links
+    }
+    for run in runs {
+        for i in wide(run.start) .. wide(run.start) + wide(run.count) {
+            let link = c.s.links[i]
+            let name = enter(mut c, start, link.name)
+            if own {
+                c.s.links[i].name = int.narrow(start + name)
+                c.s.object_rules[wide(seat.rule)].units += 1 + wide(link.needs.count)
+            }
+            for j in wide(link.needs.start) .. wide(link.needs.start) + wide(link.needs.count) {
+                let need = enter(mut c, start, c.s.kids[j])
+                if own {
+                    c.s.kids[j] = int.narrow(start + need)
+                }
+            }
+        }
+    }
+}
+
+// Enters the names of `required` and `properties`, and makes them those of an `own` rule.
+fn enter_names(mut c: Compiler, start: u64, seat: Seat, own: bool) {
+    let mut rule = c.s.object_rules[wide(seat.rule)]
+    let mut needs = EMPTY
+    if own {
+        needs = reserve(mut c, wide(rule.needs.count))
+        rule.units += wide(rule.needs.count)
+    }
+    for i in 0 .. wide(rule.needs.count) {
+        let place = enter(mut c, start, c.wanted[wide(rule.needs.start) + i])
+        if own {
+            c.s.names[start + place].required = true
+            c.s.kids[wide(needs.start) + i] = int.narrow(place)
+            if place < 64 {
+                rule.needed |= 1 << place
+            }
+        }
+    }
+    for i in 0 .. wide(rule.names.count) {
+        let (symbol, child) = c.drafts[wide(rule.names.start) + i]
+        let place = enter(mut c, start, symbol)
+        if own {
+            c.s.names[start + place].child = child
+        }
+    }
+    if own {
+        let count = list.len(c.s.names) - start
+        rule.names = Span(start: int.narrow(start), count: int.narrow(count))
+        rule.needs = needs
+        if spread(mut rule, mut c.s) {
+            sort_names(mut rule, mut c.s)
+        }
+        c.s.object_rules[wide(seat.rule)] = rule
+    }
+}
+
+// Names the rule at `at` of `seats` and its guests after it. A guest whose names don't fit in the first 64
+// of the host meets an object itself. Gives the place of the next host.
+fn give_names(seats: List[Seat], at: u64, mut c: Compiler) -> u64 {
+    let start = list.len(c.s.names)
+    let mut end = at + 1
+    enter_links(mut c, start, seats[at], true)
+    while end < list.len(seats) && c.s.object_rules[wide(seats[end].rule)].host == seats[at].rule {
+        enter_links(mut c, start, seats[end], false)
+        enter_names(mut c, start, seats[end], false)
+        if list.len(c.s.names) - start > 64 {
+            c.s.object_rules[wide(seats[end].rule)].host = NONE
+        }
+        end += 1
+    }
+    enter_names(mut c, start, seats[at], true)
+    let hosted = replace(mut c.entered, list.new())
+    for i in 0 .. list.len(hosted) {
+        c.known[wide(hosted[i])].place = 0
+        c.known[wide(hosted[i])].host = int.narrow(i + 1)
+    }
+    for i in at + 1 .. end {
+        let start = list.len(c.s.names)
+        enter_links(mut c, start, seats[i], true)
+        enter_names(mut c, start, seats[i], true)
+        for symbol in replace(mut c.entered, list.new()) {
+            c.known[wide(symbol)].place = 0
+        }
+    }
+    for symbol in hosted {
+        c.known[wide(symbol)].host = 0
+    }
+    end
+}
+
+fn sort_names(mut rule: ObjectRule, mut s: Schema) {
+    let start = wide(rule.names.start)
+    let mut places: List[u32] = list.new()
+    for i in 0 .. wide(rule.names.count) {
+        list.push(mut places, int.narrow(i))
+    }
+    let names = view s
+    list.sort_stable(
+        mut places,
+        scoped fn(a: u32, b: u32) -> Order {
+            let x = names.names[start + wide(a)]
+            let y = names.names[start + wide(b)]
+            compare_names(x.key, text_of(names, x.text), y.key, text_of(names, y.text))
+        },
+    )
+    rule.sorted = next_in(s.sorted)
+    list.append(mut s.sorted, places)
 }
 
 const NO_ROW: Row = Row(size: U64_MAX, head: 0, tail: 0, place: NONE, child: NONE)
@@ -1347,10 +1482,11 @@ fn shorten(mut s: Schema) {
         let combo = wide(node.combo)
         let mut others = s.combos[combo]
         let (any, one) = (others.any_of, others.one_of)
+        let any_tag = tag_of(mut s, any, others.host)
+        let one_tag = tag_of(mut s, one, others.host)
         others.any_of = EMPTY
         others.one_of = EMPTY
-        let any_tag = tag_of(mut s, any)
-        let one_tag = tag_of(mut s, one)
+        others.host = NONE
         s.combos[combo].any_tag = any_tag
         s.combos[combo].one_tag = one_tag
         if alone && others == NO_COMBO && (any.count == 0 || one.count == 0) {
@@ -1363,7 +1499,7 @@ fn shorten(mut s: Schema) {
 const TAG_NAMES: u64 = 4
 
 // The place of a new tag that tells branches apart, or NONE.
-fn tag_of(mut s: Schema, branches: Span) -> u32 {
+fn tag_of(mut s: Schema, branches: Span, host: u32) -> u32 {
     if branches.count < 2 || branches.count > 255 {
         return NONE
     }
@@ -1381,7 +1517,7 @@ fn tag_of(mut s: Schema, branches: Span) -> u32 {
         }
         if word_in(s, name.child) != None {
             tried += 1
-            if let Some(tag) = tag_by(mut s, branches, name) {
+            if let Some(tag) = tag_by(mut s, branches, name, host) {
                 list.push(mut s.tags, tag)
                 return next_in(s.tags) - 1
             }
@@ -1412,7 +1548,7 @@ fn word_in(s: Schema, at: u32) -> Option[Span] {
 
 // JS-2. A tag stands for the `const` that each branch meets first: a branch with a keyword that costs
 // more units before `properties` than `cost` counts has none.
-fn tag_by(mut s: Schema, branches: Span, name: Name) -> Option[Tag] {
+fn tag_by(mut s: Schema, branches: Span, name: Name, host: u32) -> Option[Tag] {
     let mut consts: List[Span] = list.new()
     let mut cost = 0u64
     let mut levels = 0u64
@@ -1443,6 +1579,16 @@ fn tag_by(mut s: Schema, branches: Span, name: Name) -> Option[Tag] {
         cost += 4 + wide(hops) + wide(rule.needs.count) + wide(word.count) / STRING_UNIT
         levels = order.max(levels, 1 + wide(hops))
     }
+    let place = if host == NONE {
+        U64_MAX
+    } else {
+        place_of(s, host, text_of(s, name.text))
+    }
+    let host = if place < 64 {
+        host
+    } else {
+        NONE
+    }
     let start = list.len(s.slots)
     for bits in 6u32 .. 11 {
         list.fill(mut s.slots, 1 << int.widen(bits), 0)
@@ -1456,6 +1602,8 @@ fn tag_by(mut s: Schema, branches: Span, name: Name) -> Option[Tag] {
             return Some(Tag(
                 key: name.key,
                 text: name.text,
+                host,
+                place: int.truncate(place),
                 branches,
                 start: int.narrow(start),
                 bits,
@@ -1490,6 +1638,8 @@ pub fn compile(schema: std.json.Json, bounds: Bounds) -> Result[Schema, Invalid]
         symbols: map.new(),
         known: list.new(),
         wanted: list.new(),
+        drafts: list.new(),
+        entered: list.new(),
         sources: map.new(),
         path: string.new(),
         depth,
@@ -1501,6 +1651,7 @@ pub fn compile(schema: std.json.Json, bounds: Bounds) -> Result[Schema, Invalid]
     list.fill(mut c.s.rows, 2, NO_ROW)
     let _ = build(schema, mut c, 1)?
     resolve(mut c)?
+    settle(mut c)
     shorten(mut c.s)
     Ok(replace(mut c.s, hollow()))
 }

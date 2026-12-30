@@ -153,14 +153,15 @@ type ArrayRule: plain + shareable + send {
     greatest: u64,
 }
 
-// A member name of an object rule. The names of `properties` come first, as they are written.
+// A member name that an object rule looks for. Its subschema is NONE when only another keyword asks for
+// it, or a guest of the rule does.
 type Name: plain + shareable + send {
     key: Key,
     text: Span,
-    symbol: u32,
     child: u32,
     required: bool,
-    print: u8,
+    // The place of the name in the host of the rule.
+    host: u32,
 }
 
 // The name of an object rule that a hash leads to. When there are more, or it has more than 16 bytes,
@@ -187,13 +188,17 @@ type ObjectRule: plain + shareable + send {
     // The place in `names` of each required name. Those below 64 are also bits of `needed`.
     needs: Span,
     needed: u64,
-    // `dependentRequired`.
+    // `dependentRequired`, and the units for it and `required`.
     links: Span,
+    units: u64,
     // Whether a member can meet a subschema by its name.
     applies: bool,
     additional: u32,
     patterns: Span,
     naming: u32,
+    // The rule that surely met the same object before, in an outer schema or an earlier branch, unless
+    // that branch was not tried. It has all names of this one, its guest.
+    host: u32,
 }
 
 // One name of `dependentRequired` and the names it asks for, or one name of `dependentSchemas` and its
@@ -212,6 +217,9 @@ type Match: plain + shareable + send {
 
 // The keywords that apply a subschema to the value itself.
 type Combo: key + plain + shareable + send {
+    // The object rule beside it, which has the names of `links`, and the last one before it.
+    object: u32,
+    host: u32,
     target: u32,
     dynamic: u32,
     all_of: Span,
@@ -234,6 +242,9 @@ type Combo: key + plain + shareable + send {
 type Tag: plain + shareable + send {
     key: Key,
     text: Span,
+    // The object rule that has met the object, and the place of the tag in it.
+    host: u32,
+    place: u32,
     branches: Span,
     // The branch of each `const` plus one, at the `slot_of` its text among 2^`bits` from `start` of
     // `Schema.slots` on. The others hold 0.
