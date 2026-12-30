@@ -58,6 +58,23 @@ type Draft: plain {
 
 const EMPTY: Span = Span(start: 0, count: 0)
 
+const NO_COMBO: Combo = Combo(
+    target: NONE,
+    dynamic: NONE,
+    all_of: EMPTY,
+    any_of: EMPTY,
+    one_of: EMPTY,
+    negated: NONE,
+    test: NONE,
+    then: NONE,
+    other: NONE,
+    links: EMPTY,
+    any_tag: NONE,
+    one_tag: NONE,
+    rest_items: NONE,
+    rest_members: NONE,
+)
+
 fn blank(here: u32) -> Draft {
     Draft(
         here,
@@ -69,7 +86,7 @@ fn blank(here: u32) -> Draft {
             alias: false,
             target: NONE,
             fork: NONE,
-            plain_words: false,
+            plain: 0,
             places: 0,
             ranges: 0,
             least: 0,
@@ -127,20 +144,7 @@ fn blank(here: u32) -> Draft {
             naming: NONE,
             hops: 0,
         ),
-        combo: Combo(
-            target: NONE,
-            dynamic: NONE,
-            all_of: EMPTY,
-            any_of: EMPTY,
-            one_of: EMPTY,
-            negated: NONE,
-            test: NONE,
-            then: NONE,
-            other: NONE,
-            links: EMPTY,
-            rest_items: NONE,
-            rest_members: NONE,
-        ),
+        combo: NO_COMBO,
     )
 }
 
@@ -1049,7 +1053,7 @@ fn finish(mut d: Draft, mut c: Compiler) {
         }
         return ()
     }
-    d.node.plain_words = true
+    d.node.plain = d.node.types & (T_NULL | T_BOOLEAN)
     if d.node.types & T_STRING != 0 && d.text.pattern == NONE {
         // A code point takes one to four bytes.
         let least = int.saturating_sub(int.saturating_mul(d.text.least, 4), 3)
@@ -1256,11 +1260,20 @@ fn shorten(mut s: Schema) {
             && node.text == NONE
             && node.array == NONE
             && node.object == NONE
-        if node.combo != NONE && alone {
-            if let Some(tag) = tag_of(mut s, s.combos[wide(node.combo)]) {
-                s.nodes[i].fork = next_in(s.tags)
-                list.push(mut s.tags, tag)
-            }
+        if node.combo == NONE {
+            continue
+        }
+        let combo = wide(node.combo)
+        let mut others = s.combos[combo]
+        let (any, one) = (others.any_of, others.one_of)
+        others.any_of = EMPTY
+        others.one_of = EMPTY
+        let any_tag = tag_of(mut s, any)
+        let one_tag = tag_of(mut s, one)
+        s.combos[combo].any_tag = any_tag
+        s.combos[combo].one_tag = one_tag
+        if alone && others == NO_COMBO && (any.count == 0 || one.count == 0) {
+            s.nodes[i].fork = order.min(any_tag, one_tag)
         }
     }
 }
@@ -1268,37 +1281,15 @@ fn shorten(mut s: Schema) {
 // The names tried as a tag, from the first branch.
 const TAG_NAMES: u64 = 4
 
-// The tag that tells the branches of an `anyOf` or a `oneOf` with nothing beside it apart.
-fn tag_of(mut s: Schema, combo: Combo) -> Option[Tag] {
-    let branches = if combo.any_of.count != 0 {
-        combo.any_of
-    } else {
-        combo.one_of
-    }
-    let bare = Combo(
-        target: NONE,
-        dynamic: NONE,
-        all_of: EMPTY,
-        any_of: combo.any_of,
-        one_of: combo.one_of,
-        negated: NONE,
-        test: NONE,
-        then: NONE,
-        other: NONE,
-        links: EMPTY,
-        rest_items: NONE,
-        rest_members: NONE,
-    )
-    if combo != bare
-        || combo.any_of.count != 0 && combo.one_of.count != 0
-        || branches.count < 2
-        || branches.count > 255 {
-        return None
+// The place of a new tag that tells branches apart, or NONE.
+fn tag_of(mut s: Schema, branches: Span) -> u32 {
+    if branches.count < 2 || branches.count > 255 {
+        return NONE
     }
     let (first, _) = end_of(s, s.kids[wide(branches.start)])
     let object = s.nodes[wide(first)].object
     if object == NONE {
-        return None
+        return NONE
     }
     let names = s.object_rules[wide(object)].names
     let mut tried = 0u64
@@ -1310,11 +1301,12 @@ fn tag_of(mut s: Schema, combo: Combo) -> Option[Tag] {
         if word_in(s, name.child) != None {
             tried += 1
             if let Some(tag) = tag_by(mut s, branches, name) {
-                return Some(tag)
+                list.push(mut s.tags, tag)
+                return next_in(s.tags) - 1
             }
         }
     }
-    None
+    NONE
 }
 
 // The string that a node gives as `const`.
@@ -1343,6 +1335,7 @@ fn tag_by(mut s: Schema, branches: Span, name: Name) -> Option[Tag] {
     let mut consts: List[Span] = list.new()
     let mut cost = 0u64
     let mut levels = 0u64
+    let mut alone = true
     for i in 0 .. wide(branches.count) {
         let at = s.kids[wide(branches.start) + i]
         let (end, hops) = end_of(s, at)
@@ -1354,11 +1347,16 @@ fn tag_by(mut s: Schema, branches: Span, name: Name) -> Option[Tag] {
         if rule.naming != NONE || rule.links.count != 0 {
             return None
         }
-        let place = place_of(s, rule, name.key, text_of(s, name.text), U64_MAX)
+        let place = place_of(s, node.object, name.key, name.print, text_of(s, name.text))
         if place == U64_MAX {
             return None
         }
-        let word = word_in(s, s.names[wide(rule.names.start) + place].child)?
+        let start = wide(rule.names.start)
+        let word = word_in(s, s.names[start + place].child)?
+        alone = alone && rule.additional == NONE && rule.patterns.count == 0
+        for j in 0 .. wide(rule.names.count) {
+            alone = alone && (j == place || s.names[start + j].child == NONE)
+        }
         list.push(mut consts, word)
         // The branch and its `$ref`, the names, and the member, its subschema and the comparison.
         cost += 4 + wide(hops) + wide(rule.needs.count) + wide(word.count) / STRING_UNIT
@@ -1382,6 +1380,7 @@ fn tag_by(mut s: Schema, branches: Span, name: Name) -> Option[Tag] {
                 bits,
                 cost,
                 levels,
+                alone,
             ))
         }
         list.truncate(mut s.slots, start)

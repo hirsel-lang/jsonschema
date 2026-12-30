@@ -262,12 +262,12 @@ fn packed(x: i64) -> i64 {
     }
 }
 
-// JS-7. Whether a numeric leaf accepts the number `x`. False decides nothing.
-fn in_range(s: Schema, node: Node, x: String) -> bool {
+// JS-7. Whether the numeric leaf at `at` accepts the number `x`. False decides nothing.
+fn in_range(s: Schema, at: u32, x: String) -> bool {
     let raw = string.as_bytes(x)
     let size = list.len(raw)
     if size > 8 {
-        return long_in_range(s, node, x)
+        return long_in_range(s, at, x)
     }
     let minus = raw[0] == b'-'
     let count = if minus {
@@ -288,6 +288,7 @@ fn in_range(s: Schema, node: Node, x: String) -> bool {
         let fraction = (1u64 << at) - 1
         digits = (digits & fraction) | ((digits >> 8) & ~fraction)
     }
+    let node = view s.nodes[wide(at)]
     if places >= int.widen(node.places) {
         return false
     }
@@ -301,7 +302,8 @@ fn in_range(s: Schema, node: Node, x: String) -> bool {
     range.first <= value && value <= range.last
 }
 
-fn long_in_range(s: Schema, node: Node, x: String) -> bool {
+fn long_in_range(s: Schema, at: u32, x: String) -> bool {
+    let node = view s.nodes[wide(at)]
     let Some(value) = to_short(x) else {
         return false
     }

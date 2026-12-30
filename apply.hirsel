@@ -452,7 +452,8 @@ fn limit_text(s: Schema, at: u32) -> View[String] in s {
     text_of(s, s.numbers[wide(at)].spelling)
 }
 
-fn numbers(s: Schema, rule: NumberRule, spelling: String, mut run: Run) -> Result[(), Stop] {
+fn numbers(s: Schema, at: u32, spelling: String, mut run: Run) -> Result[(), Stop] {
+    let rule = view s.number_rules[wide(at)]
     let short = to_short(spelling)
     if rule.minimum != NONE && order_of(s, spelling, short, rule.minimum) == Less {
         return fails(
@@ -536,11 +537,12 @@ fn searches(s: Schema, at: u32, text: String, mut run: Run) -> Result[bool, Stop
 
 fn strings(
     s: Schema,
-    rule: TextRule,
+    at: u32,
     text: String,
     format: Option[scoped fn(String, String) -> bool],
     mut run: Run,
 ) -> Result[(), Stop] {
+    let rule = view s.text_rules[wide(at)]
     if rule.counted {
         spend(mut run, bytes_cost(text))?
         // A code point takes one to four bytes, which often settles both limits.
@@ -589,12 +591,13 @@ fn strings(
 
 fn arrays(
     s: Schema,
-    rule: ArrayRule,
+    at: u32,
     xs: IndexedSpan[std.json.Json],
     format: Option[scoped fn(String, String) -> bool],
     mut run: Run,
     level: u64,
 ) -> Result[(), Stop] {
+    let rule = view s.array_rules[wide(at)]
     let size = seq.len(xs)
     if size < rule.least {
         return fails(
@@ -678,25 +681,23 @@ fn arrays(
 // Pays for each required name up to the first one missing.
 fn required(
     s: Schema,
-    rule: ObjectRule,
+    at: u32,
     x: std.json.Json,
     mut run: Run,
 ) -> Result[(), Stop] {
+    let rule = view s.object_rules[wide(at)]
     let Obj(ms) = x else {
         return Ok(())
     }
     let count = wide(rule.needs.count)
     // The names below the 64th that are there.
     let mut seen = 0u64
-    let mut next = 0u64
     for m in ms {
         let name = text.as_string(m.key)
-        let place = place_of(s, rule, key_of(name), name, next)
-        if place != U64_MAX {
-            next = place + 1
-            if place < 64 {
-                seen |= 1 << place
-            }
+        let key = key_of(name)
+        let place = place_of(s, at, key, print_of(key), name)
+        if place < 64 {
+            seen |= 1 << place
         }
     }
     if seen & rule.needed == rule.needed && rule.names.count <= 64 {
@@ -727,10 +728,11 @@ fn required(
 // `dependentRequired`: pays for each name up to the first one missing.
 fn dependents(
     s: Schema,
-    rule: ObjectRule,
+    at: u32,
     x: std.json.Json,
     mut run: Run,
 ) -> Result[(), Stop] {
+    let rule = view s.object_rules[wide(at)]
     let Obj(ms) = x else {
         return Ok(())
     }
@@ -782,12 +784,13 @@ fn names(
 
 fn objects(
     s: Schema,
-    rule: ObjectRule,
+    at: u32,
     x: std.json.Json,
     format: Option[scoped fn(String, String) -> bool],
     mut run: Run,
     level: u64,
 ) -> Result[(), Stop] {
+    let rule = view s.object_rules[wide(at)]
     let Obj(ms) = x else {
         return Ok(())
     }
@@ -812,10 +815,10 @@ fn objects(
         spend(mut run, size)?
     }
     if rule.needs.count != 0 {
-        required(s, rule, x, mut run)?
+        required(s, at, x, mut run)?
     }
     if rule.links.count != 0 {
-        dependents(s, rule, x, mut run)?
+        dependents(s, at, x, mut run)?
     }
     if rule.naming != NONE {
         for m in ms {
@@ -825,15 +828,14 @@ fn objects(
     if !rule.applies {
         return Ok(())
     }
-    let mut next = 0u64
     let mut i = 0u64
     for m in ms {
         spend(mut run, 1)?
         let name = text.as_string(m.key)
-        let place = place_of(s, rule, key_of(name), name, next)
+        let key = key_of(name)
+        let place = place_of(s, at, key, print_of(key), name)
         let mut named = false
         if place != U64_MAX {
-            next = place + 1
             let child = s.names[wide(rule.names.start) + place].child
             if child != NONE {
                 named = true
@@ -876,10 +878,11 @@ fn member(
 
 fn is_constant(
     s: Schema,
-    rule: ValueRule,
+    at: u32,
     x: std.json.Json,
     mut run: Run,
 ) -> Result[bool, Stop] {
+    let rule = view s.value_rules[wide(at)]
     if rule.constant == NONE {
         return Ok(true)
     }
@@ -890,10 +893,11 @@ fn is_constant(
 // Whether a value is one of the `enum`.
 fn is_listed(
     s: Schema,
-    rule: ValueRule,
+    at: u32,
     x: std.json.Json,
     mut run: Run,
 ) -> Result[bool, Stop] {
+    let rule = view s.value_rules[wide(at)]
     for i in 0 .. wide(rule.choices.count) {
         let mut at = wide(s.kids[wide(rule.choices.start) + i])
         if equal(s, mut at, x, mut run)? {
@@ -906,12 +910,13 @@ fn is_listed(
 // JS-8. Applies the keywords of one subschema in the fixed order.
 fn keywords(
     s: Schema,
-    node: Node,
+    at: u32,
     x: std.json.Json,
     format: Option[scoped fn(String, String) -> bool],
     mut run: Run,
     level: u64,
 ) -> Result[(), Stop] {
+    let node = view s.nodes[wide(at)]
     if let Num(n) = x {
         spend(mut run, bytes_cost(text.as_string(n)))?
     }
@@ -924,8 +929,7 @@ fn keywords(
         )
     }
     if node.value != NONE {
-        let rule = s.value_rules[wide(node.value)]
-        if !is_constant(s, rule, x, mut run)? {
+        if !is_constant(s, node.value, x, mut run)? {
             return fails(
                 mut run,
                 scoped fn() -> String {
@@ -933,7 +937,7 @@ fn keywords(
                 },
             )
         }
-        if !is_listed(s, rule, x, mut run)? {
+        if !is_listed(s, node.value, x, mut run)? {
             return fails(
                 mut run,
                 scoped fn() -> String {
@@ -944,34 +948,35 @@ fn keywords(
     }
     match x {
         Num(n) => if node.number != NONE {
-            numbers(s, s.number_rules[wide(node.number)], text.as_string(n), mut run)?
+            numbers(s, node.number, text.as_string(n), mut run)?
         },
         Str(t) => if node.text != NONE {
-            strings(s, s.text_rules[wide(node.text)], text.as_string(t), format, mut run)?
+            strings(s, node.text, text.as_string(t), format, mut run)?
         },
         Arr(xs) => if node.array != NONE {
-            arrays(s, s.array_rules[wide(node.array)], xs, format, mut run, level)?
+            arrays(s, node.array, xs, format, mut run, level)?
         },
         Obj(_) => if node.object != NONE {
-            objects(s, s.object_rules[wide(node.object)], x, format, mut run, level)?
+            objects(s, node.object, x, format, mut run, level)?
         },
         Null | False | True => {},
     }
     if node.combo == NONE {
         return Ok(())
     }
-    combine(s, s.combos[wide(node.combo)], x, format, mut run, level + 1)
+    combine(s, node.combo, x, format, mut run, level + 1)
 }
 
 // The keywords that apply a subschema to the value itself, up to `dependentSchemas`.
 fn combine(
     s: Schema,
-    combo: Combo,
+    at: u32,
     x: std.json.Json,
     format: Option[scoped fn(String, String) -> bool],
     mut run: Run,
     level: u64,
 ) -> Result[(), Stop] {
+    let combo = view s.combos[wide(at)]
     if combo.target != NONE {
         apply(s, combo.target, x, format, mut run, level)?
     }
@@ -1062,14 +1067,14 @@ fn size_of(x: std.json.Json) -> u64 {
     }
 }
 
-// The subschema of `unevaluatedItems` or `unevaluatedProperties` that applies to a value.
-fn rest_of(s: Schema, node: Node, x: std.json.Json) -> u32 {
-    if node.combo == NONE {
+// The subschema of `unevaluatedItems` or `unevaluatedProperties` in `combo` that applies to a value.
+fn rest_of(s: Schema, combo: u32, x: std.json.Json) -> u32 {
+    if combo == NONE {
         return NONE
     }
     match x {
-        Arr(_) => s.combos[wide(node.combo)].rest_items,
-        Obj(_) => s.combos[wide(node.combo)].rest_members,
+        Arr(_) => s.combos[wide(combo)].rest_items,
+        Obj(_) => s.combos[wide(combo)].rest_members,
         Null | False | True | Num(_) | Str(_) => NONE,
     }
 }
@@ -1078,7 +1083,7 @@ fn rest_of(s: Schema, node: Node, x: std.json.Json) -> u32 {
 // layer, and the keyword's subschema applies to the rest.
 fn evaluated(
     s: Schema,
-    node: Node,
+    at: u32,
     rest: u32,
     x: std.json.Json,
     format: Option[scoped fn(String, String) -> bool],
@@ -1091,7 +1096,7 @@ fn evaluated(
     run.track = true
     run.layer = end
     list.fill(mut run.marks, size / 64 + 1, 0)
-    keywords(s, node, x, format, mut run, level)?
+    keywords(s, at, x, format, mut run, level)?
     let mut i = 0u64
     if let Arr(xs) = x {
         for item in xs {
@@ -1132,16 +1137,16 @@ fn apply(
     mut run: Run,
     level: u64,
 ) -> Result[(), Stop] {
-    let mut here = wide(at)
+    let mut here = at
     let mut deep = level
     loop {
         if deep > s.depth {
             return Error(Spent(Depth))
         }
         spend(mut run, 1)?
-        let node = s.nodes[here]
+        let node = view s.nodes[wide(here)]
         if node.alias {
-            here = wide(node.target)
+            here = node.target
             deep += 1
             continue
         }
@@ -1156,11 +1161,11 @@ fn apply(
                 },
             )
         }
-        let rest = rest_of(s, node, x)
+        let rest = rest_of(s, node.combo, x)
         if rest == NONE {
-            return keywords(s, node, x, format, mut run, deep)
+            return keywords(s, here, x, format, mut run, deep)
         }
-        return evaluated(s, node, rest, x, format, mut run, deep)
+        return evaluated(s, here, rest, x, format, mut run, deep)
     }
 }
 

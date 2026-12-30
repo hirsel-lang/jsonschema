@@ -89,10 +89,10 @@ type Node: plain + shareable + send {
     // Whether `$ref` or `$dynamicRef` is its only keyword. `target` is the place it names.
     alias: bool,
     target: u32,
-    // The place in `Schema.tags` when it is an `anyOf` or a `oneOf` whose branches a tag tells apart.
+    // The tag of its `anyOf` or `oneOf` when that is its only keyword.
     fork: u32,
-    // Whether it accepts null, true and false of its types.
-    plain_words: bool,
+    // The types among null and boolean of which it accepts every value.
+    plain: u8,
     // The ranges of the numbers it accepts with 0, 1 and more decimal places.
     places: u8,
     ranges: u32,
@@ -209,6 +209,9 @@ type Combo: key + plain + shareable + send {
     then: u32,
     other: u32,
     links: Span,
+    // The place in `Schema.tags` of what tells the branches of `any_of` and of `one_of` apart.
+    any_tag: u32,
+    one_tag: u32,
     rest_items: u32,
     rest_members: u32,
 }
@@ -227,6 +230,8 @@ type Tag: plain + shareable + send {
     cost: u64,
     // The most levels from a branch down to the `const`.
     levels: u64,
+    // Whether no branch has a subschema for another member. The tag can then stand anywhere.
+    alone: bool,
 }
 
 // The most transitions, of two bytes, in the whole automaton of a pattern.
@@ -422,35 +427,47 @@ fn has_type(mask: u8, x: std.json.Json) -> bool {
     }
 }
 
-// The place of a member name in a rule, or U64_MAX. Members often come in the order of the schema, so
-// `next` is tried first.
-fn place_of(s: Schema, rule: ObjectRule, key: Key, name: String, next: u64) -> u64 {
+// The place of a member name in the object rule at `at`, or U64_MAX. `print` is that of `key`.
+fn place_of(s: Schema, at: u32, key: Key, print: u8, name: String) -> u64 {
+    let rule = view s.object_rules[wide(at)]
     let count = wide(rule.names.count)
-    let start = wide(rule.names.start)
-    if next < count && is_name(s, s.names[start + next], key, name) {
-        return next
-    }
     if count > 32 {
-        return place_sorted(s, rule, key, name)
+        return place_sorted(s, at, key, name)
     }
     let prints: Simd[u8, 32] = inline.lanes(rule.prints, 0)
-    let hits: u64 = int.widen(simd.bitmask(simd.eq(prints, simd.splat(print_of(key)))))
-    let mut found = hits & below(count)
+    let hits: u64 = int.widen(simd.bitmask(simd.eq(prints, simd.splat(print))))
+    let among = hits & below(count)
+    if among == 0 {
+        return U64_MAX
+    }
+    let first: u64 = int.widen(int.trailing_zeros(among))
+    if is_name(s, wide(rule.names.start) + first, key, name) {
+        return first
+    }
+    place_among(s, at, key, name, among & (among - 1))
+}
+
+fn place_among(s: Schema, at: u32, key: Key, name: String, among: u64) -> u64 {
+    let start = wide(s.object_rules[wide(at)].names.start)
+    let mut found = among
     while found != 0 {
-        let at: u64 = int.widen(int.trailing_zeros(found))
-        if is_name(s, s.names[start + at], key, name) {
-            return at
+        let place: u64 = int.widen(int.trailing_zeros(found))
+        if is_name(s, start + place, key, name) {
+            return place
         }
         found &= found - 1
     }
     U64_MAX
 }
 
-fn is_name(s: Schema, known: Name, key: Key, name: String) -> bool {
+// Whether a member name is the one at `at` in `Schema.names`.
+fn is_name(s: Schema, at: u64, key: Key, name: String) -> bool {
+    let known = view s.names[at]
     known.key == key && (key.size <= 16 || text_of(s, known.text) == name)
 }
 
-fn place_sorted(s: Schema, rule: ObjectRule, key: Key, name: String) -> u64 {
+fn place_sorted(s: Schema, at: u32, key: Key, name: String) -> u64 {
+    let rule = view s.object_rules[wide(at)]
     let start = wide(rule.names.start)
     let mut low = wide(rule.sorted)
     let mut high = low + wide(rule.names.count)
