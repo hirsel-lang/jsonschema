@@ -1473,7 +1473,7 @@ fn slot_of(word: Key, bits: u32) -> u64 {
 pub fn compile(schema: std.json.Json, bounds: Bounds) -> Result[Schema, Invalid] {
     let mut path = string.new()
     let mut unlimited = U64_MAX
-    if let Flaw(why) = scan(schema, mut path, mut unlimited) {
+    if let Flaw(why) = scan(schema, mut path, mut unlimited, U64_MAX) {
         return Error(Invalid(path: forward_path(mut path), reason: string.from(why)))
     }
     let depth = order.min(bounds.depth, MAX_DEPTH)

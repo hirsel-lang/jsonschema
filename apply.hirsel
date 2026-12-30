@@ -76,8 +76,8 @@ fn is_plain(x: std.json.Json) -> bool {
 }
 
 // JS-7. Finds the first value that cannot be judged and leaves its pointer tokens last first.
-// Each value costs one unit of `left`.
-fn scan(x: std.json.Json, mut path: String, mut left: u64) -> Scan {
+// Each value costs one unit of `left`. A name of `long` bytes or more ends it too.
+fn scan(x: std.json.Json, mut path: String, mut left: u64, long: u64) -> Scan {
     if left == 0 {
         return Tired
     }
@@ -96,7 +96,7 @@ fn scan(x: std.json.Json, mut path: String, mut left: u64) -> Scan {
                     i += 1
                     continue
                 }
-                let inner = scan(v, mut path, mut left)
+                let inner = scan(v, mut path, mut left, long)
                 if let Clean = view inner {
                     i += 1
                     continue
@@ -123,11 +123,14 @@ fn scan(x: std.json.Json, mut path: String, mut left: u64) -> Scan {
                 return Flaw("the object has two members with the same name")
             }
             for m in ms {
+                if string.byte_len(text.as_string(m.key)) >= long {
+                    return Tired
+                }
                 if left != 0 && is_plain(m.value) {
                     left -= 1
                     continue
                 }
-                let inner = scan(m.value, mut path, mut left)
+                let inner = scan(m.value, mut path, mut left, long)
                 if let Clean = view inner {
                     continue
                 }
@@ -159,9 +162,18 @@ fn fails(mut run: Run, reason: scoped fn() -> String) -> Result[(), Stop] {
     Error(Failed)
 }
 
-// JS-2. Units for the bytes of a string or a number that is read once.
+// JS-2. Units for the bytes of a string, a name or a number that is read once.
 fn bytes_cost(text: String) -> u64 {
     string.byte_len(text) / STRING_UNIT
+}
+
+// JS-2. Units for the members of an object whose names are looked up.
+fn members_cost(ms: IndexedSpan[std.json.Member]) -> u64 {
+    let mut units = seq.len(ms)
+    for m in ms {
+        units += bytes_cost(text.as_string(m.key))
+    }
+    units
 }
 
 // JS-7. Whether the value from `at` on in `Schema.values` equals an instance value. When it does,
@@ -199,7 +211,7 @@ fn equal(s: Schema, mut at: u64, x: std.json.Json, mut run: Run) -> Result[bool,
             if count != seq.len(ms) {
                 return Ok(false)
             }
-            spend(mut run, count)?
+            spend(mut run, members_cost(ms))?
             let lookup = std.json.index(ms)
             for _ in 0 .. count {
                 let VStr(word) = s.values[at] else {
@@ -258,7 +270,7 @@ fn alike(x: std.json.Json, y: std.json.Json, mut run: Run) -> Result[bool, Stop]
             if seq.len(xs) != seq.len(ys) {
                 return Ok(false)
             }
-            spend(mut run, seq.len(xs))?
+            spend(mut run, members_cost(xs) + members_cost(ys))?
             let lookup = std.json.index(ys)
             for m in xs {
                 let Some(other) = std.json.get(lookup, text.as_string(m.key)) else {
@@ -695,9 +707,7 @@ fn required(
     // The names below the 64th that are there.
     let mut seen = 0u64
     for m in ms {
-        let name = text.as_string(m.key)
-        let key = key_of(name)
-        let place = place_of(s, at, name)
+        let place = place_of(s, at, text.as_string(m.key))
         if place < 64 {
             seen |= 1 << place
         }
@@ -814,7 +824,7 @@ fn objects(
         )
     }
     if rule.needs.count != 0 || rule.links.count != 0 {
-        spend(mut run, size)?
+        spend(mut run, members_cost(ms))?
     }
     if rule.needs.count != 0 {
         required(s, at, x, mut run)?
@@ -832,9 +842,8 @@ fn objects(
     }
     let mut i = 0u64
     for m in ms {
-        spend(mut run, 1)?
         let name = text.as_string(m.key)
-        let key = key_of(name)
+        spend(mut run, 1 + bytes_cost(name))?
         let place = place_of(s, at, name)
         let mut named = false
         if place != U64_MAX {
@@ -1049,7 +1058,7 @@ fn combine(
     if combo.links.count == 0 {
         return Ok(())
     }
-    spend(mut run, size)?
+    spend(mut run, members_cost(ms))?
     let members = std.json.index(ms)
     for i in 0 .. wide(combo.links.count) {
         spend(mut run, 1)?
@@ -1177,7 +1186,7 @@ fn explain(
     format: Option[scoped fn(String, String) -> bool],
 ) -> Result[(), Failure] {
     let mut run = running(schema.work)
-    match scan(value, mut run.path, mut run.left) {
+    match scan(value, mut run.path, mut run.left, U64_MAX) {
         Clean => {},
         Flaw(
             take why,

@@ -1,6 +1,38 @@
 // Laws for hirsel.ai/jsonschema. suite.hirsel runs the cases of the vendored
 // JSON-Schema-Test-Suite; the expectations here are derived by hand from DESIGN.md.
-type Got = Valid | Violated(String) | Spent(jsonschema.Bound) | Refused(String) | Unparsed
+type Got = Valid
+    | Violated(String)
+    | Spent(jsonschema.Bound)
+    | Refused(String)
+    | Unparsed
+    | Split
+
+// What `check` gives, or Split when `conforms` gives another answer. `conforms` may refuse a value
+// before a bound that `check` reaches (JS-1).
+fn judged(
+    schema: jsonschema.Schema,
+    value: std.json.Json,
+    format: Option[scoped fn(String, String) -> bool],
+) -> Got {
+    let quick = jsonschema.conforms(schema, value, format)
+    match jsonschema.check(schema, value, format) {
+        Ok(_) => if quick == Ok(true) {
+            Valid
+        } else {
+            Split
+        },
+        Error(Violation(path: path, reason: _)) => if quick == Ok(false) {
+            Violated(string.from(path))
+        } else {
+            Split
+        },
+        Error(Exceeded(which)) => if quick == Ok(false) || quick == Error(which) {
+            Spent(which)
+        } else {
+            Split
+        },
+    }
+}
 
 fn run(
     schema: String,
@@ -19,11 +51,7 @@ fn run(
             Ok(take s) => s,
             Error(invalid) => return Refused(string.from(invalid.path)),
         }
-        match jsonschema.check(compiled, value, format) {
-            Ok(_) => Valid,
-            Error(Violation(path: path, reason: _)) => Violated(string.from(path)),
-            Error(Exceeded(which)) => Spent(which),
-        }
+        judged(compiled, value, format)
     }
 }
 
@@ -35,6 +63,7 @@ fn show(got: Got) -> String {
         Spent(Work) => "the work bound",
         Refused(path) => "an invalid schema at `\(path)`",
         Unparsed => "JSON that std.json refuses",
+        Split => "different answers from check and conforms",
     }
 }
 
@@ -44,7 +73,7 @@ fn expect(schema: String, data: String, valid: bool, label: String) -> Result[()
     let agrees = match got {
         Valid => valid,
         Violated(_) => !valid,
-        Spent(..) | Refused(..) | Unparsed => false,
+        Spent(..) | Refused(..) | Unparsed | Split => false,
     }
     if agrees {
         Ok(())
@@ -61,7 +90,8 @@ fn refuse(schema: String, label: String) -> Result[(), String] {
         Valid
             | Violated(..)
             | Spent(..)
-            | Unparsed => Error("\(label): got \(show(got)), not an invalid schema"),
+            | Unparsed
+            | Split => Error("\(label): got \(show(got)), not an invalid schema"),
     }
 }
 
@@ -72,8 +102,8 @@ fn want(got: Got, wanted: Got, label: String) -> Result[(), String] {
         (Spent(a), Spent(b)) => a == b,
         (Refused(a), Refused(b)) => a == b,
         (
-            Valid | Violated(..) | Spent(..) | Refused(..) | Unparsed,
-            Valid | Violated(..) | Spent(..) | Refused(..) | Unparsed
+            Valid | Violated(..) | Spent(..) | Refused(..) | Unparsed | Split,
+            Valid | Violated(..) | Spent(..) | Refused(..) | Unparsed | Split
         ) => false,
     }
     if same {
@@ -165,6 +195,157 @@ fn js2_nested_one_of_stops_at_work() -> Result[(), String] {
     want(run(tagged, long, limits(3, 22), None), Spent(Depth), "tag above level 3")
 }
 
+// A value that needs exactly `units` of work and `levels` of depth: every lower bound is reported.
+fn costs(
+    schema: String,
+    data: String,
+    units: u64,
+    levels: u64,
+    wanted: Got,
+    label: String,
+) -> Result[(), String] {
+    for work in 0 .. units {
+        want(run(schema, data, limits(64, work), None), Spent(Work), "\(label), work \(work)")?
+    }
+    want(run(schema, data, limits(64, units), None), wanted, "\(label), work \(units)")?
+    for depth in 1 .. levels {
+        let got = run(schema, data, limits(depth, units), None)
+        // A schema that nests deeper than the bound does not compile.
+        if let Refused(_) = view got {
+            continue
+        }
+        want(got, Spent(Depth), "\(label), depth \(depth)")?
+    }
+    want(run(schema, data, limits(levels, units), None), wanted, "\(label), depth \(levels)")
+}
+
+/// JS-2. What each keyword costs, counted by hand: the values, then the root, then the rest in
+/// the order of JS-8.
+@test
+fn js2_every_keyword_pays_its_units() -> Result[(), String] {
+    let links = "{\"dependentRequired\":{\"a\":[\"b\"],\"c\":[\"d\"]}}"
+    costs(links, "{\"a\":1,\"b\":2}", 3 + 1 + 2 + 3, 1, Valid, "dependentRequired")?
+    costs(
+        "{\"dependentSchemas\":{\"a\":true,\"b\":true}}",
+        "{\"a\":1}",
+        2 + 1 + 1 + 2 + 1,
+        2,
+        Valid,
+        "dependentSchemas",
+    )?
+    costs(
+        "{\"propertyNames\":{\"pattern\":\"a\"}}",
+        "{\"a\":1}",
+        2 + 1 + 1 + 1,
+        2,
+        Valid,
+        "propertyNames",
+    )?
+    // Each member pays for each pattern, and `x` for its subschema.
+    costs(
+        "{\"patternProperties\":{\"^x\":{\"type\":\"number\"},\"y$\":{\"type\":\"null\"}}}",
+        "{\"x\":1,\"z\":2}",
+        3 + 1 + 2 * 3 + 1,
+        2,
+        Valid,
+        "patternProperties",
+    )?
+    // The second item matches, so nobody looks at the third.
+    costs(
+        "{\"contains\":{\"const\":1}}", "[2,1,3]", 4 + 1 + 2 + 2, 2, Valid, "contains",
+    )?
+    costs(
+        "{\"contains\":{\"const\":1},\"maxContains\":1}",
+        "[2,1,3]",
+        4 + 1 + 3 * 2,
+        2,
+        Valid,
+        "maxContains",
+    )?
+    costs("{\"uniqueItems\":true}", "[1,2,3]", 4 + 1 + 3, 1, Valid, "pairs of items")?
+    // Seventeen digests; the one pair with the same digest is compared.
+    let many = "[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,1.0]"
+    costs("{\"uniqueItems\":true}", many, 18 + 1 + 17 + 1, 1, Violated(""), "digests of items")?
+    costs(
+        "{\"properties\":{\"a\":{\"type\":\"number\"}},\"unevaluatedProperties\":{\"type\":\"number\"}}",
+        "{\"a\":1,\"b\":2}",
+        3 + 1 + 2 + 2 + 1 + 1,
+        2,
+        Valid,
+        "unevaluatedProperties",
+    )?
+    costs(
+        "{\"prefixItems\":[{\"type\":\"number\"}],\"unevaluatedItems\":{\"type\":\"null\"}}",
+        "[1,null]",
+        3 + 1 + 2 + 1 + 1,
+        2,
+        Valid,
+        "unevaluatedItems",
+    )?
+    costs(
+        "{\"if\":{\"type\":\"number\"},\"then\":{\"minimum\":1}}", "1", 1 + 1 + 1 + 1, 2, Valid, "then",
+    )?
+    costs(
+        "{\"$ref\":\"#a\",\"$dynamicRef\":\"#a\",\"$defs\":{\"b\":{\"$anchor\":\"a\",\"type\":\"null\"}}}",
+        "null",
+        1 + 1 + 1 + 1,
+        2,
+        Valid,
+        "$ref and $dynamicRef",
+    )?
+    // A name of 512 bytes costs two units more wherever the members are paid for: for `required`,
+    // for `additionalProperties`, and for `dependentSchemas`.
+    let mut name: String = string.new()
+    string.push_repeat(mut name, "n", 512)
+    let object = "{\"\(name)\":1}"
+    costs(
+        "{\"required\":[\"\(name)\"],\"additionalProperties\":{\"type\":\"number\"},\"dependentSchemas\":{\"b\":true}}",
+        object,
+        2 + 1 + (1 + 2) + 1 + (1 + 2) + 1 + (1 + 2) + 1,
+        2,
+        Valid,
+        "a long name",
+    )?
+    // The same name in a branch of `not`, whose refusal must not come from a bound.
+    costs(
+        "{\"not\":{\"required\":[\"b\"]}}", object, 2 + 1 + 1 + (1 + 2) + 1, 2, Valid, "a long name under not",
+    )
+}
+
+/// JS-7. More items than are compared pair by pair: equal ones are found by value, whatever their
+/// spelling and the order of their members, and different ones that look alike are not.
+@test
+fn js7_long_arrays_find_equal_items() -> Result[(), String] {
+    let unlike =
+        "[0,1,-1,10,100,0.1,0.01,\"0\",\"1\",\"\",null,true,false,[],[0],[[0]],[1,2],[2,1],{},{\"a\":0},{\"a\":1},{\"b\":0},{\"a\":[0]},1000000000000000000000,1000000000000000000001,{\"a\":0,\"b\":1},{\"a\":1,\"b\":0}"
+    let unique = "{\"uniqueItems\":true}"
+    want(run(unique, "\(unlike)]", jsonschema.defaults(), None), Valid, "different items")?
+    for twin in [
+        "-0",
+        "0e7",
+        "1.0",
+        "10e-1",
+        "1e2",
+        "1.00E+2",
+        "0.10",
+        "1e-1",
+        "1e21",
+        "10000000000000000000010e-1",
+        "\"\\u0031\"",
+        "[0.0]",
+        "[[-0.0]]",
+        "{\"a\":[0.0]}",
+        "{\"b\":1.0,\"a\":0}",
+    ] {
+        want(
+            run(unique, "\(unlike),\(twin)]", jsonschema.defaults(), None),
+            Violated(""),
+            "a second \(twin)",
+        )?
+    }
+    Ok(())
+}
+
 /// JS-5. A `$ref` that names another document is an invalid schema at the keyword.
 @test
 fn js5_external_ref_is_refused() -> Result[(), String] {
@@ -229,6 +410,47 @@ fn js5_external_ref_is_refused() -> Result[(), String] {
         run("{\"$defs\":{\"a\":true},\"$ref\":\"#/$defs/a%FF\"}", "1", jsonschema.defaults(), None),
         Refused("/$ref"),
         "escape that is not UTF-8",
+    )
+}
+
+/// JS-8. Where the keywords that apply subschemas to parts of a value report, and which comes first.
+@test
+fn js8_order_of_the_applicators() -> Result[(), String] {
+    let place = fn(schema: String, data: String, path: String) -> Result[(), String] {
+        want(run(schema, data, jsonschema.defaults(), None), Violated(string.from(path)), schema)
+    }
+    place("{\"items\":{\"type\":\"string\"},\"uniqueItems\":true}", "[\"a\",1,\"a\"]", "")?
+    place("{\"contains\":false,\"items\":{\"type\":\"string\"}}", "[\"a\",1]", "/1")?
+    place("{\"contains\":{\"type\":\"null\"},\"items\":true}", "[\"a\",1]", "")?
+    place(
+        "{\"properties\":{\"a\":false},\"propertyNames\":{\"maxLength\":1}}", "{\"a\":1,\"bc\":2}", "",
+    )?
+    // For each member: its own subschema, then the patterns, and `additionalProperties` alone.
+    let nested =
+        "{\"additionalProperties\":false,\"patternProperties\":{\"^a\":{\"items\":{\"type\":\"null\"}}},\"properties\":{\"ab\":{\"items\":{\"maximum\":1}}}}"
+    place(nested, "{\"ab\":[null,2]}", "/ab/1")?
+    place(nested, "{\"ab\":[1,1]}", "/ab/0")?
+    place(nested, "{\"ac\":[null],\"b\":[],\"ab\":[2]}", "/b")?
+    place(
+        "{\"if\":{\"required\":[\"a\"]},\"then\":{\"properties\":{\"a\":false}},\"else\":{\"properties\":{\"b\":false}}}",
+        "{\"b\":1,\"a\":1}",
+        "/a",
+    )?
+    place(
+        "{\"dependentSchemas\":{\"b\":{\"properties\":{\"a\":false}}},\"unevaluatedProperties\":false}",
+        "{\"c\":1,\"b\":1,\"a\":1}",
+        "/a",
+    )?
+    // The branch that fails evaluates nothing.
+    place(
+        "{\"anyOf\":[{\"properties\":{\"b\":{\"type\":\"null\"}}},{\"properties\":{\"a\":true}}],\"unevaluatedProperties\":false}",
+        "{\"a\":1,\"b\":2}",
+        "/b",
+    )?
+    place(
+        "{\"anyOf\":[{\"prefixItems\":[true,{\"type\":\"null\"}]},{\"prefixItems\":[true]}],\"unevaluatedItems\":false}",
+        "[1,2]",
+        "/1",
     )
 }
 
@@ -333,6 +555,21 @@ fn js8_first_error_path() -> Result[(), String] {
         run("{\"$defs\":{\"a\":{\"type\":\"strin\"}}}", "1", jsonschema.defaults(), None),
         Refused("/$defs/a/type"),
         "unused definition",
+    )?
+    want(
+        run(
+            "{\"$defs\":{\"a\":{\"$anchor\":\"x\"},\"b\":{\"$dynamicAnchor\":\"x\"}}}",
+            "1",
+            jsonschema.defaults(),
+            None,
+        ),
+        Refused("/$defs/b/$dynamicAnchor"),
+        "an anchor of two subschemas",
+    )?
+    want(
+        run("{\"items\":{\"multipleOf\":0.0}}", "1", jsonschema.defaults(), None),
+        Refused("/items/multipleOf"),
+        "multipleOf zero",
     )?
     want(
         run("{\"$defs\":{\"a\":{\"$id\":\"b\"}}}", "1", jsonschema.defaults(), None),

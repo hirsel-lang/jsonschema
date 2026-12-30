@@ -70,7 +70,7 @@ fn sweep(x: std.json.Json, mut run: Run) -> Verdict {
         run.left -= 1
         return Yes
     }
-    if let Clean = scan(x, mut run.path, mut run.left) {
+    if let Clean = scan(x, mut run.path, mut run.left, STRING_UNIT) {
         Yes
     } else {
         Unsure
@@ -681,9 +681,11 @@ fn meet(
     let mut others = 0u64
     // Not 0 when two members may have the same name.
     let mut twice = 0u64
+    let mut sizes = 0u64
     let mut i = 0u64
     for m in ms {
         let key = key_of(text.as_string(m.key))
+        sizes |= key.size
         let hash = hash_of(key)
         let row = view s.rows[rows + (hash >> (shift & 63))]
         let mut child = other
@@ -714,6 +716,10 @@ fn meet(
             kids[i] = child
         }
         i += 1
+    }
+    // Only the exact pass counts the units of a long name.
+    if sizes >= STRING_UNIT {
+        return Unsure
     }
     look.shown = i <= 64
     let sooner: u64 = int.widen(int.count_ones(met & rule.needed))
