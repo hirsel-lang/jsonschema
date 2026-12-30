@@ -91,22 +91,28 @@ type Node: plain + shareable + send {
     target: u32,
     // The tag of its `anyOf` or `oneOf` when that is its only keyword.
     fork: u32,
-    // The types among null and boolean of which it accepts every value.
-    plain: u8,
-    // The ranges of the numbers it accepts with 0, 1 and more decimal places.
-    places: u8,
-    ranges: u32,
-    // It accepts each string of `least` bytes or more, but fewer than `room` more.
-    least: u32,
-    room: u32,
-    // The strings it accepts, when `const` or `enum` lists short ones and nothing else matters.
-    words: Span,
     value: u32,
     number: u32,
     text: u32,
     array: u32,
     object: u32,
     combo: u32,
+}
+
+// Scalars that a subschema surely accepts. An alias has those of the node it leads to.
+type Leaf: plain + shareable + send {
+    // The links of `$ref` to follow, and all units for a value.
+    hops: u8,
+    cost: u8,
+    // The types among null and boolean of which it accepts every value.
+    whole: u8,
+    // The ranges of the numbers it accepts, from those without a decimal place on.
+    ranges: u32,
+    // It accepts each string of `least` bytes or more, but fewer than `room` more.
+    least: u32,
+    room: u32,
+    // The strings it accepts, when `const` or `enum` lists short ones and nothing else matters.
+    words: Span,
 }
 
 // `const` and `enum`. `constant` and each kid in `choices` are places in `Schema.values`.
@@ -140,9 +146,6 @@ type ArrayRule: plain + shareable + send {
     unique: bool,
     prefix: Span,
     items: u32,
-    // The end of the `$ref` chain from `items`, and the links to it.
-    quick: u32,
-    hops: u32,
     contains: u32,
     fewest: u64,
     greatest: u64,
@@ -154,8 +157,6 @@ type Name: plain + shareable + send {
     text: Span,
     symbol: u32,
     child: u32,
-    // The end of the `$ref` chain from `child`.
-    quick: u32,
     required: bool,
     print: u8,
 }
@@ -176,11 +177,8 @@ type ObjectRule: plain + shareable + send {
     // Whether a member can meet a subschema by its name.
     applies: bool,
     additional: u32,
-    additional_quick: u32,
     patterns: Span,
     naming: u32,
-    // The most links between a child and its `quick`.
-    hops: u32,
 }
 
 // One name of `dependentRequired` and the names it asks for, or one name of `dependentSchemas` and its
@@ -255,6 +253,8 @@ type Pattern: shareable + send {
 /// JS-1. A compiled schema. It owns its tables and borrows nothing from the document.
 pub opaque type Schema: shareable + send {
     nodes: List[Node],
+    // The leaf of each node.
+    leaves: List[Leaf],
     // Runs of places: subschemas, required names and `enum` values.
     kids: List[u32],
     names: List[Name],
@@ -434,22 +434,8 @@ fn place_of(s: Schema, at: u32, key: Key, print: u8, name: String) -> u64 {
     if count > 32 {
         return place_sorted(s, at, key, name)
     }
-    let prints: Simd[u8, 32] = inline.lanes(rule.prints, 0)
-    let hits: u64 = int.widen(simd.bitmask(simd.eq(prints, simd.splat(print))))
-    let among = hits & below(count)
-    if among == 0 {
-        return U64_MAX
-    }
-    let first: u64 = int.widen(int.trailing_zeros(among))
-    if is_name(s, wide(rule.names.start) + first, key, name) {
-        return first
-    }
-    place_among(s, at, key, name, among & (among - 1))
-}
-
-fn place_among(s: Schema, at: u32, key: Key, name: String, among: u64) -> u64 {
-    let start = wide(s.object_rules[wide(at)].names.start)
-    let mut found = among
+    let start = wide(rule.names.start)
+    let mut found = hits_of(inline.lanes(rule.prints, 0), print) & below(count)
     while found != 0 {
         let place: u64 = int.widen(int.trailing_zeros(found))
         if is_name(s, start + place, key, name) {
@@ -458,6 +444,11 @@ fn place_among(s: Schema, at: u32, key: Key, name: String, among: u64) -> u64 {
         found &= found - 1
     }
     U64_MAX
+}
+
+// The names of a rule whose print is `print`, among the first 32.
+fn hits_of(prints: Simd[u8, 32], print: u8) -> u64 {
+    simd.bitmask(simd.eq(prints, simd.splat(print)))
 }
 
 // Whether a member name is the one at `at` in `Schema.names`.

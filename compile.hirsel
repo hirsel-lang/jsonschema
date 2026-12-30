@@ -75,6 +75,17 @@ const NO_COMBO: Combo = Combo(
     rest_members: NONE,
 )
 
+// Accepts nothing at once.
+const NO_LEAF: Leaf = Leaf(
+    hops: 0,
+    cost: 2,
+    whole: 0,
+    ranges: NO_NUMBER,
+    least: 0,
+    room: 0,
+    words: EMPTY,
+)
+
 fn blank(here: u32) -> Draft {
     Draft(
         here,
@@ -86,12 +97,6 @@ fn blank(here: u32) -> Draft {
             alias: false,
             target: NONE,
             fork: NONE,
-            plain: 0,
-            places: 0,
-            ranges: 0,
-            least: 0,
-            room: 0,
-            words: EMPTY,
             value: NONE,
             number: NONE,
             text: NONE,
@@ -122,8 +127,6 @@ fn blank(here: u32) -> Draft {
             unique: false,
             prefix: EMPTY,
             items: NONE,
-            quick: NONE,
-            hops: 0,
             contains: NONE,
             fewest: 1,
             greatest: U64_MAX,
@@ -139,10 +142,8 @@ fn blank(here: u32) -> Draft {
             links: EMPTY,
             applies: false,
             additional: NONE,
-            additional_quick: NONE,
             patterns: EMPTY,
             naming: NONE,
-            hops: 0,
         ),
         combo: NO_COMBO,
     )
@@ -151,6 +152,7 @@ fn blank(here: u32) -> Draft {
 fn hollow() -> Schema {
     Schema(
         nodes: list.new(),
+        leaves: list.new(),
         kids: list.new(),
         names: list.new(),
         sorted: list.new(),
@@ -254,7 +256,6 @@ fn new_name(c: Compiler, symbol: u32, child: u32) -> Name {
         text: known.text,
         symbol,
         child,
-        quick: child,
         required: false,
         print: print_of(known.key),
     )
@@ -990,6 +991,7 @@ fn build(x: std.json.Json, mut c: Compiler, level: u64) -> Result[u32, Invalid] 
     let here = next_in(c.s.nodes)
     let mut d = blank(here)
     list.push(mut c.s.nodes, d.node)
+    list.push(mut c.s.leaves, NO_LEAF)
     map.insert(mut c.places, string.from(c.path), here)
     match x {
         True => {
@@ -1019,7 +1021,7 @@ fn build(x: std.json.Json, mut c: Compiler, level: u64) -> Result[u32, Invalid] 
     Ok(here)
 }
 
-// Puts the rules of `d` into their tables and finds what `fits` may accept at once.
+// Puts the rules of `d` into their tables.
 fn finish(mut d: Draft, mut c: Compiler) {
     if d.has & HAS_VALUE != 0 {
         d.node.value = next_in(c.s.value_rules)
@@ -1045,46 +1047,73 @@ fn finish(mut d: Draft, mut c: Compiler) {
     if d.has & HAS_COMBO != 0 {
         d.node.combo = next_in(c.s.combos)
         list.push(mut c.s.combos, d.combo)
-        return ()
+    } else {
+        let leaf = leaf_of(d, mut c.s)
+        c.s.leaves[wide(d.here)] = leaf
     }
+}
+
+// What a node without a `Combo` accepts at once.
+fn leaf_of(d: Draft, mut s: Schema) -> Leaf {
+    let mut leaf = NO_LEAF
+    let types = d.node.types
+    let mut limits = d.number
     if d.has & HAS_VALUE != 0 {
-        if d.node.types & T_STRING != 0 && d.has & HAS_TEXT == 0 {
-            d.node.words = words(d.value, mut c.s)
+        if types & T_STRING != 0 && d.has & HAS_TEXT == 0 {
+            leaf.words = words(d.value, mut s)
         }
-        return ()
-    }
-    d.node.plain = d.node.types & (T_NULL | T_BOOLEAN)
-    if d.node.types & T_STRING != 0 && d.text.pattern == NONE {
-        // A code point takes one to four bytes.
-        let least = int.saturating_sub(int.saturating_mul(d.text.least, 4), 3)
-        let end = order.min(int.saturating_add(d.text.most, 1), STRING_UNIT)
-        if least < end {
-            d.node.least = int.narrow(least)
-            d.node.room = int.narrow(end - least)
+        // A `const` alone is both limits of a number.
+        if d.value.constant == NONE || d.value.listed || d.has & HAS_NUMBER != 0 {
+            return leaf
+        }
+        let VNum(at) = s.values[wide(d.value.constant)] else {
+            return leaf
+        }
+        limits.minimum = at
+        limits.maximum = at
+        leaf.cost += 1
+    } else {
+        leaf.whole = types & (T_NULL | T_BOOLEAN)
+        if types & T_STRING != 0 && d.text.pattern == NONE {
+            // A code point takes one to four bytes.
+            let least = int.saturating_sub(int.saturating_mul(d.text.least, 4), 3)
+            let end = order.min(int.saturating_add(d.text.most, 1), STRING_UNIT)
+            if least < end {
+                leaf.least = int.narrow(least)
+                leaf.room = int.narrow(end - least)
+            }
         }
     }
-    let most = if d.node.types & T_NUMBER != 0 {
+    let most = if types & T_NUMBER != 0 {
         RANGE_PLACES
-    } else if d.node.types & T_INTEGER != 0 {
+    } else if types & T_INTEGER != 0 {
         1
     } else {
         0
     }
-    if d.has & HAS_NUMBER == 0 {
-        d.node.places = int.narrow(most)
-        return ()
-    }
-    if d.number.multiple != NONE {
-        return ()
-    }
-    d.node.ranges = next_in(c.s.ranges)
-    for places in 0 .. most {
-        let Some(range) = range_of(c.s, d.number, places) else {
-            break
+    if d.has & (HAS_NUMBER | HAS_VALUE) == 0 {
+        leaf.ranges = if most == 1 {
+            EVERY_INTEGER
+        } else if most != 0 {
+            EVERY_NUMBER
+        } else {
+            NO_NUMBER
         }
-        list.push(mut c.s.ranges, range)
-        d.node.places += 1
+        return leaf
     }
+    if limits.multiple != NONE || most == 0 {
+        return leaf
+    }
+    leaf.ranges = next_in(s.ranges)
+    for places in 0 .. RANGE_PLACES {
+        let known = if places < most {
+            range_of(s, limits, places)
+        } else {
+            None
+        }
+        list.push(mut s.ranges, option.unwrap_or(known, range(1, 0, places)))
+    }
+    leaf
 }
 
 // The texts of a `const` or an `enum` of nothing but short strings, or none.
@@ -1232,28 +1261,18 @@ fn end_of(s: Schema, at: u32) -> (u32, u32) {
     (here, hops)
 }
 
-// Follows the references that a member or an item meets first.
+// Gives each alias the leaf of its end, and finds the tags.
 fn shorten(mut s: Schema) {
-    for i in 0 .. list.len(s.array_rules) {
-        let (end, hops) = end_of(s, s.array_rules[i].items)
-        s.array_rules[i].quick = end
-        s.array_rules[i].hops = hops
-    }
-    for i in 0 .. list.len(s.object_rules) {
-        let rule = s.object_rules[i]
-        let (end, hops) = end_of(s, rule.additional)
-        let mut most = hops
-        let start = wide(rule.names.start)
-        for at in start .. start + wide(rule.names.count) {
-            let (quick, hops) = end_of(s, s.names[at].child)
-            s.names[at].quick = quick
-            most = order.max(most, hops)
-        }
-        s.object_rules[i].additional_quick = end
-        s.object_rules[i].hops = most
-    }
     for i in 0 .. list.len(s.nodes) {
         let node = s.nodes[i]
+        if node.alias {
+            let (end, hops) = end_of(s, int.narrow(i))
+            let mut leaf = s.leaves[wide(end)]
+            leaf.hops = int.narrow(hops)
+            leaf.cost += leaf.hops
+            s.leaves[i] = leaf
+            continue
+        }
         let alone = !node.typed
             && node.value == NONE
             && node.number == NONE
@@ -1415,9 +1434,7 @@ pub fn compile(schema: std.json.Json, bounds: Bounds) -> Result[Schema, Invalid]
     )
     c.s.depth = depth
     c.s.work = bounds.work
-    // The ranges of a node without a limit.
-    let all = Range(low: int.I64_MIN, high: int.I64_MAX, first: int.I64_MIN, last: int.I64_MAX)
-    list.fill(mut c.s.ranges, RANGE_PLACES, all)
+    common_ranges(mut c.s.ranges)
     let _ = build(schema, mut c, 1)?
     resolve(mut c)?
     shorten(mut c.s)
