@@ -695,7 +695,7 @@ fn required(
     for m in ms {
         let name = text.as_string(m.key)
         let key = key_of(name)
-        let place = place_of(s, at, key, print_of(key), name)
+        let place = place_of(s, at, name)
         if place < 64 {
             seen |= 1 << place
         }
@@ -833,7 +833,7 @@ fn objects(
         spend(mut run, 1)?
         let name = text.as_string(m.key)
         let key = key_of(name)
-        let place = place_of(s, at, key, print_of(key), name)
+        let place = place_of(s, at, name)
         let mut named = false
         if place != U64_MAX {
             let child = s.names[wide(rule.names.start) + place].child

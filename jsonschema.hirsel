@@ -111,6 +111,8 @@ type Leaf: plain + shareable + send {
     // It accepts each string of `least` bytes or more, but fewer than `room` more.
     least: u32,
     room: u32,
+    // The pattern that such a string must match.
+    pattern: u32,
     // The strings it accepts, when `const` or `enum` lists short ones and nothing else matters.
     words: Span,
 }
@@ -161,13 +163,26 @@ type Name: plain + shareable + send {
     print: u8,
 }
 
+// The name of an object rule that a hash leads to. When there are more, or it has more than 16 bytes,
+// `place` is ASK and no name is like the other fields. Without one it is NONE.
+type Row: plain + shareable + send {
+    size: u64,
+    head: u64,
+    tail: u64,
+    place: u32,
+    // The subschema of such a member, also when `additionalProperties` gives it.
+    child: u32,
+}
+
 type ObjectRule: plain + shareable + send {
     fewest: u64,
     most: u64,
     names: Span,
-    // The `print` of the first names.
-    prints: Inline[u8, 32],
-    // The places of more names than `prints` holds, in the order of `compare_names`.
+    // Where its rows of `Schema.rows` start. `hash_of` a name without its lowest `shift` bits chooses
+    // one.
+    rows: u32,
+    shift: u32,
+    // The places of the names in the order of `compare_names`, when a row says ASK.
     sorted: u32,
     // The place in `names` of each required name. Those below 64 are also bits of `needed`.
     needs: Span,
@@ -276,6 +291,7 @@ pub opaque type Schema: shareable + send {
     patterns: List[Pattern],
     tags: List[Tag],
     slots: List[u8],
+    rows: List[Row],
     // Whether it holds a `format`.
     formats: bool,
     depth: u64,
@@ -380,10 +396,14 @@ fn key_of(text: String) -> Key {
     Key(size, head: ends, tail: int.widen(raw[size / 2]))
 }
 
-// One byte that seldom agrees for two names.
-fn print_of(key: Key) -> u8 {
+// A number whose top bits seldom agree for two names.
+fn hash_of(key: Key) -> u64 {
     let word = key.head ^ int.rotate_left(key.tail, 29) ^ key.size
-    int.truncate(int.wrapping_mul(word, 0x9e3779b97f4a7c15) >> 56)
+    int.wrapping_mul(word, 0x9e3779b97f4a7c15)
+}
+
+fn print_of(key: Key) -> u8 {
+    int.truncate(hash_of(key) >> 56)
 }
 
 // The bits below `count`.
@@ -427,28 +447,20 @@ fn has_type(mask: u8, x: std.json.Json) -> bool {
     }
 }
 
-// The place of a member name in the object rule at `at`, or U64_MAX. `print` is that of `key`.
-fn place_of(s: Schema, at: u32, key: Key, print: u8, name: String) -> u64 {
-    let rule = view s.object_rules[wide(at)]
-    let count = wide(rule.names.count)
-    if count > 32 {
-        return place_sorted(s, at, key, name)
-    }
-    let start = wide(rule.names.start)
-    let mut found = hits_of(inline.lanes(rule.prints, 0), print) & below(count)
-    while found != 0 {
-        let place: u64 = int.widen(int.trailing_zeros(found))
-        if is_name(s, start + place, key, name) {
-            return place
-        }
-        found &= found - 1
-    }
-    U64_MAX
-}
+const ASK: u32 = 4294967294
 
-// The names of a rule whose print is `print`, among the first 32.
-fn hits_of(prints: Simd[u8, 32], print: u8) -> u64 {
-    simd.bitmask(simd.eq(prints, simd.splat(print)))
+// The place of a member name in the object rule at `at`, or U64_MAX.
+fn place_of(s: Schema, at: u32, name: String) -> u64 {
+    let rule = view s.object_rules[wide(at)]
+    let key = key_of(name)
+    let row = view s.rows[wide(rule.rows) + (hash_of(key) >> int.widen(rule.shift))]
+    if row.place == ASK {
+        place_sorted(s, at, key, name)
+    } else if row.size == key.size && row.head == key.head && row.tail == key.tail {
+        wide(row.place)
+    } else {
+        U64_MAX
+    }
 }
 
 // Whether a member name is the one at `at` in `Schema.names`.
