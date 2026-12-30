@@ -1,0 +1,1426 @@
+// JS-3 to JS-5. Compiles a schema document into the tables of `Schema`.
+
+const HAS_VALUE: u8 = 1
+
+const HAS_NUMBER: u8 = 2
+
+const HAS_TEXT: u8 = 4
+
+const HAS_ARRAY: u8 = 8
+
+const HAS_OBJECT: u8 = 16
+
+const HAS_COMBO: u8 = 32
+
+type Pending {
+    node: u32,
+    dynamic: bool,
+    target: String,
+    path: String,
+}
+
+// A member name that any schema object of the document names. `place` is its place, plus one, among the
+// names of the schema object at hand.
+type Symbol: plain {
+    key: Key,
+    text: Span,
+    place: u32,
+}
+
+type Compiler {
+    s: Schema,
+    // Each subschema by its JSON Pointer and by its anchors.
+    places: Map[String, u32],
+    anchors: Map[String, u32],
+    pending: List[Pending],
+    symbols: Map[String, u32],
+    known: List[Symbol],
+    // The symbols in `required` and `dependentRequired` lists.
+    wanted: List[u32],
+    sources: Map[String, u32],
+    path: String,
+    depth: u64,
+}
+
+// One schema object while its members are read. `has` tells which rules it needs. Until `finish`,
+// `object.needs` is a run of `Compiler.wanted`.
+type Draft: plain {
+    here: u32,
+    has: u8,
+    node: Node,
+    value: ValueRule,
+    number: NumberRule,
+    text: TextRule,
+    array: ArrayRule,
+    object: ObjectRule,
+    combo: Combo,
+}
+
+const EMPTY: Span = Span(start: 0, count: 0)
+
+fn blank(here: u32) -> Draft {
+    Draft(
+        here,
+        has: 0,
+        node: Node(
+            kind: Rules,
+            typed: false,
+            types: T_ANY,
+            alias: false,
+            target: NONE,
+            fork: NONE,
+            plain_words: false,
+            places: 0,
+            ranges: 0,
+            least: 0,
+            room: 0,
+            words: EMPTY,
+            value: NONE,
+            number: NONE,
+            text: NONE,
+            array: NONE,
+            object: NONE,
+            combo: NONE,
+        ),
+        value: ValueRule(constant: NONE, listed: false, choices: EMPTY),
+        number: NumberRule(
+            minimum: NONE,
+            maximum: NONE,
+            above: NONE,
+            below: NONE,
+            multiple: NONE,
+            step: Step(digits: 1, scale: 0),
+        ),
+        text: TextRule(
+            counted: false,
+            least: 0,
+            most: U64_MAX,
+            pattern: NONE,
+            formatted: false,
+            format: EMPTY,
+        ),
+        array: ArrayRule(
+            least: 0,
+            most: U64_MAX,
+            unique: false,
+            prefix: EMPTY,
+            items: NONE,
+            quick: NONE,
+            hops: 0,
+            contains: NONE,
+            fewest: 1,
+            greatest: U64_MAX,
+        ),
+        object: ObjectRule(
+            fewest: 0,
+            most: U64_MAX,
+            names: EMPTY,
+            prints: [0; 32],
+            sorted: 0,
+            needs: EMPTY,
+            needed: 0,
+            links: EMPTY,
+            applies: false,
+            additional: NONE,
+            additional_quick: NONE,
+            patterns: EMPTY,
+            naming: NONE,
+            hops: 0,
+        ),
+        combo: Combo(
+            target: NONE,
+            dynamic: NONE,
+            all_of: EMPTY,
+            any_of: EMPTY,
+            one_of: EMPTY,
+            negated: NONE,
+            test: NONE,
+            then: NONE,
+            other: NONE,
+            links: EMPTY,
+            rest_items: NONE,
+            rest_members: NONE,
+        ),
+    )
+}
+
+fn hollow() -> Schema {
+    Schema(
+        nodes: list.new(),
+        kids: list.new(),
+        names: list.new(),
+        sorted: list.new(),
+        links: list.new(),
+        matches: list.new(),
+        value_rules: list.new(),
+        number_rules: list.new(),
+        text_rules: list.new(),
+        array_rules: list.new(),
+        object_rules: list.new(),
+        combos: list.new(),
+        ranges: list.new(),
+        words: list.new(),
+        values: list.new(),
+        numbers: list.new(),
+        decimals: list.new(),
+        texts: string.new(),
+        patterns: list.new(),
+        tags: list.new(),
+        slots: list.new(),
+        formats: false,
+        depth: 0,
+        work: 0,
+    )
+}
+
+fn bad(c: Compiler, reason: String) -> Invalid {
+    Invalid(path: string.from(c.path), reason: string.from(reason))
+}
+
+// The place that the next entry of a table gets.
+fn next_in[T](xs: List[T]) -> u32 {
+    int.narrow(list.len(xs))
+}
+
+fn keep(mut s: Schema, word: String) -> Span {
+    let start = string.byte_len(s.texts)
+    string.push(mut s.texts, word)
+    Span(start: int.narrow(start), count: int.narrow(string.byte_len(word)))
+}
+
+fn add_number(mut s: Schema, spelling: String) -> u32 {
+    let short = to_short(spelling)
+    let mut far = NONE
+    if short == None {
+        far = next_in(s.decimals)
+        list.push(mut s.decimals, to_decimal(spelling))
+    }
+    let at = next_in(s.numbers)
+    list.push(mut s.numbers, Number(spelling: keep(mut s, spelling), short, wide: far))
+    at
+}
+
+fn add_value(mut s: Schema, x: std.json.Json) -> u32 {
+    let at = next_in(s.values)
+    match x {
+        Null => list.push(mut s.values, VNull),
+        False => list.push(mut s.values, VFalse),
+        True => list.push(mut s.values, VTrue),
+        Num(n) => {
+            let number = add_number(mut s, text.as_string(n))
+            list.push(mut s.values, VNum(number))
+        },
+        Str(t) => {
+            let word = keep(mut s, text.as_string(t))
+            list.push(mut s.values, VStr(word))
+        },
+        Arr(xs) => {
+            list.push(mut s.values, VArr(seq.len(xs)))
+            for v in xs {
+                let _ = add_value(mut s, v)
+            }
+        },
+        Obj(ms) => {
+            list.push(mut s.values, VObj(seq.len(ms)))
+            for m in ms {
+                let word = keep(mut s, text.as_string(m.key))
+                list.push(mut s.values, VStr(word))
+                let _ = add_value(mut s, m.value)
+            }
+        },
+    }
+    at
+}
+
+fn symbol_of(mut c: Compiler, name: String) -> u32 {
+    if let Some(at) = option.copied(map.get(c.symbols, name)) {
+        return at
+    }
+    let at = next_in(c.known)
+    map.insert(mut c.symbols, string.from(name), at)
+    let word = keep(mut c.s, name)
+    list.push(mut c.known, Symbol(key: key_of(name), text: word, place: 0))
+    at
+}
+
+fn new_name(c: Compiler, symbol: u32, child: u32) -> Name {
+    let known = c.known[wide(symbol)]
+    Name(
+        key: known.key,
+        text: known.text,
+        symbol,
+        child,
+        quick: child,
+        required: false,
+        print: print_of(known.key),
+    )
+}
+
+fn type_bit(name: String) -> u8 {
+    match name {
+        "null" => {
+            T_NULL
+        },
+        "boolean" => {
+            T_BOOLEAN
+        },
+        "object" => {
+            T_OBJECT
+        },
+        "array" => {
+            T_ARRAY
+        },
+        "number" => {
+            T_NUMBER
+        },
+        "string" => {
+            T_STRING
+        },
+        "integer" => {
+            T_INTEGER
+        },
+        _ => {
+            0
+        },
+    }
+}
+
+fn type_name(x: std.json.Json, c: Compiler) -> Result[u8, Invalid] {
+    let Str(name) = x else {
+        return Error(bad(c, "a type name must be a string"))
+    }
+    let bit = type_bit(text.as_string(name))
+    if bit == 0 {
+        return Error(bad(c, "`\(text.as_string(name))` is not a type name"))
+    }
+    Ok(bit)
+}
+
+fn limit(x: std.json.Json, mut c: Compiler) -> Result[u32, Invalid] {
+    let Num(n) = x else {
+        return Error(bad(c, "the value must be a number"))
+    }
+    Ok(add_number(mut c.s, text.as_string(n)))
+}
+
+fn count(x: std.json.Json, c: Compiler) -> Result[u64, Invalid] {
+    if let Num(n) = x {
+        if let Some(total) = to_count(to_decimal(text.as_string(n))) {
+            return Ok(total)
+        }
+    }
+    Error(bad(c, "the value must be a non-negative integer"))
+}
+
+// A run of `count` places in `kids` that `schemas` fills while other runs grow after it.
+fn reserve(mut c: Compiler, count: u64) -> Span {
+    let start = next_in(c.s.kids)
+    list.fill(mut c.s.kids, count, NONE)
+    Span(start, count: int.narrow(count))
+}
+
+// A non-empty array of schemas (JS-3).
+fn schemas(x: std.json.Json, mut c: Compiler, level: u64) -> Result[Span, Invalid] {
+    let Arr(xs) = x else {
+        return Error(bad(c, "the value must be an array of schemas"))
+    }
+    if seq.len(xs) == 0 {
+        return Error(bad(c, "the array must hold at least one schema"))
+    }
+    let out = reserve(mut c, seq.len(xs))
+    let mut i: u64 = 0
+    for v in xs {
+        let base = string.byte_len(c.path)
+        push_index(mut c.path, i)
+        let child = build(v, mut c, level + 1)?
+        c.s.kids[wide(out.start) + i] = child
+        string.truncate(mut c.path, base)
+        i += 1
+    }
+    Ok(out)
+}
+
+fn not_schemas(c: Compiler) -> Invalid {
+    bad(c, "the value must be an object whose values are schemas")
+}
+
+fn member_schema(m: std.json.Member, mut c: Compiler, level: u64) -> Result[u32, Invalid] {
+    let base = string.byte_len(c.path)
+    std.json_schema.pointer_token(mut c.path, text.as_string(m.key))
+    let child = build(m.value, mut c, level + 1)?
+    string.truncate(mut c.path, base)
+    Ok(child)
+}
+
+// An array of different names, as a run of `wanted`.
+fn name_list(x: std.json.Json, mut c: Compiler) -> Result[Span, Invalid] {
+    let start = next_in(c.wanted)
+    if let Arr(names) = x {
+        for name in names {
+            let Str(t) = name else {
+                return Error(bad(c, "the value must be an array of strings"))
+            }
+            let symbol = symbol_of(mut c, text.as_string(t))
+            if c.known[wide(symbol)].place != 0 {
+                return Error(bad(c, "the name `\(text.as_string(t))` is repeated"))
+            }
+            c.known[wide(symbol)].place = 1
+            list.push(mut c.wanted, symbol)
+        }
+        for i in wide(start) .. list.len(c.wanted) {
+            c.known[wide(c.wanted[i])].place = 0
+        }
+        return Ok(Span(start, count: int.narrow(seq.len(names))))
+    }
+    Error(bad(c, "the value must be an array of strings"))
+}
+
+// JS-5. The JSON Pointer or the name that a reference holds after its `#`.
+fn fragment(reference: String, k: String, c: Compiler) -> Result[String, Invalid] {
+    if !string.starts_with(reference, "#") {
+        return Error(bad(
+            c,
+            "`\(k)` names another document; only references that start with `#` are supported",
+        ))
+    }
+    let rest = std.http1.Span(start: 1, end: string.byte_len(reference))
+    let mut out: Bytes = list.new()
+    if let Error(_) = std.uri.decode(reference, rest, mut out) {
+        return Error(bad(c, "`\(k)` has a malformed percent escape"))
+    }
+    match string.from_utf8(take out) {
+        Ok(take decoded) => Ok(take decoded),
+        Error(_) => Error(bad(c, "`\(k)` has a percent escape that is not UTF-8")),
+    }
+}
+
+// Whether `name` has the form of an anchor (Core 8.2.2).
+fn is_anchor(name: String) -> bool {
+    let raw = string.as_bytes(name)
+    for i in 0 .. list.len(raw) {
+        let b = raw[i]
+        let good = int.is_ascii_alpha(b)
+            || b == b'_'
+            || i != 0 && (int.is_ascii_digit(b) || b == b'-' || b == b'.')
+        if !good {
+            return false
+        }
+    }
+    !list.is_empty(raw)
+}
+
+fn push_range(mut out: String, p: String, from: u64, to: u64) {
+    if to > from {
+        string.push(mut out, string.slice(p, from, to))
+    }
+}
+
+// ECMA-262 WhiteSpace and LineTerminator, the members of `\s` (JS-6a).
+fn ecma_space() -> String {
+    "\\t\\n\\x0B\\x0C\\r\\x20\\x{A0}\\x{1680}\\x{2000}-\\x{200A}\\x{2028}\\x{2029}\\x{202F}\\x{205F}\\x{3000}\\x{FEFF}"
+}
+
+// JS-6a. The regex package text of an ECMA-262 escape `\e` whose meaning differs, or "".
+fn ecma_escape(e: u8, class: bool) -> String {
+    if e == b'd' {
+        "[0-9]"
+    } else if e == b'D' {
+        "[^0-9]"
+    } else if e == b'w' {
+        "[0-9A-Za-z_]"
+    } else if e == b'W' {
+        "[^0-9A-Za-z_]"
+    } else if e == b's' {
+        "[\(ecma_space())]"
+    } else if e == b'S' {
+        "[^\(ecma_space())]"
+    } else if e == b'b' && class {
+        "\\x08"
+    } else if e == b'b' {
+        "(?-u:\\b)"
+    } else if e == b'B' && !class {
+        "(?-u:\\B)"
+    } else {
+        ""
+    }
+}
+
+// JS-6a. Rewrite constructs whose meaning differs between ECMA-262 and the regex package.
+fn translate(p: String) -> String {
+    let n = string.byte_len(p)
+    let mut out: String = string.new()
+    let mut class = false
+    let mut run: u64 = 0
+    let mut i: u64 = 0
+    while i < n {
+        let b = byte_at(p, i)
+        if b == b'\\' && i + 1 < n {
+            let e = byte_at(p, i + 1)
+            if e == b'c' && i + 2 < n && int.is_ascii_alpha(byte_at(p, i + 2)) {
+                push_range(mut out, p, run, i)
+                let (hi, lo) = std.hex.encode_byte(byte_at(p, i + 2) % 32, true)
+                string.push(mut out, "\\x")
+                string.push_char(mut out, option.unwrap(char.from_u32(int.widen(hi))))
+                string.push_char(mut out, option.unwrap(char.from_u32(int.widen(lo))))
+                i += 3
+                run = i
+                continue
+            }
+            let swap = ecma_escape(e, class)
+            if string.byte_len(swap) != 0 {
+                push_range(mut out, p, run, i)
+                string.push(mut out, swap)
+                i += 2
+                run = i
+                continue
+            }
+            i += 2
+            continue
+        }
+        if class {
+            if b == b']' {
+                class = false
+            } else if b == b'[' || b == b'&' || b == b'~' {
+                push_range(mut out, p, run, i)
+                string.push(mut out, "\\")
+                run = i
+            }
+            i += 1
+            continue
+        }
+        if b == b'[' {
+            let negated = i + 1 < n && byte_at(p, i + 1) == b'^'
+            let first = if negated {
+                i + 2
+            } else {
+                i + 1
+            }
+            if first < n && byte_at(p, first) == b']' {
+                // `[]` matches nothing and `[^]` matches every code point.
+                push_range(mut out, p, run, i)
+                string.push(
+                    mut out,
+                    if negated {
+                        "[\\x{0}-\\x{10FFFF}]"
+                    } else {
+                        "[^\\x{0}-\\x{10FFFF}]"
+                    },
+                )
+                i = first + 1
+                run = i
+                continue
+            }
+            class = true
+            i = first
+            continue
+        }
+        if b == b'.' {
+            push_range(mut out, p, run, i)
+            string.push(mut out, "[^\\n\\r\\x{2028}\\x{2029}]")
+            run = i + 1
+        }
+        i += 1
+    }
+    push_range(mut out, p, run, n)
+    take out
+}
+
+// JS-6a. How to find `^text` or `^text$` without the regex package, when `text` has no character with a
+// meaning of its own.
+fn literal(source: String, whole: Span) -> Option[Search] {
+    let raw = string.as_bytes(source)
+    let size = list.len(raw)
+    if size == 0 || raw[0] != b'^' {
+        return None
+    }
+    let ends = size > 1 && raw[size - 1] == b'$'
+    let end = if ends {
+        size - 1
+    } else {
+        size
+    }
+    for i in 1 .. end {
+        if list.contains(b"\\^$.|?*+()[]{}", raw[i]) {
+            return None
+        }
+    }
+    let part = Span(start: whole.start + 1, count: int.narrow(end - 1))
+    Some(if ends {
+        Is(part)
+    } else {
+        Begins(part)
+    })
+}
+
+// JS-6a. The place of a `pattern`, compiled once, or why the regex package refuses it.
+fn pattern(source: String, mut c: Compiler) -> Result[u32, Invalid] {
+    if let Some(at) = option.copied(map.get(c.sources, source)) {
+        return Ok(at)
+    }
+    let kept = keep(mut c.s, source)
+    let at = next_in(c.s.patterns)
+    map.insert(mut c.sources, string.from(source), at)
+    if let Some(take search) = literal(source, kept) {
+        list.push(mut c.s.patterns, Pattern(search: take search, source: kept, cost: 1))
+        return Ok(at)
+    }
+    let re = match regex.new(translate(source)) {
+        Ok(take re) => take re,
+        Error(
+            TooBig(most),
+        ) => return Error(bad(
+            c, "the pattern compiles larger than the regex size limit of \(most) bytes",
+        )),
+        Error(Syntax(e)) => {
+            let why = match e.kind {
+                UnsupportedLookAround => "look-around is not supported",
+                UnsupportedBackreference => "backreferences are not supported",
+                UnicodePropertyNotFound => "the Unicode property is not supported",
+                UnicodePropertyValueNotFound => "the Unicode property is not supported",
+                regex.CaptureLimitExceeded
+                    | regex.ClassEscapeInvalid
+                    | regex.ClassNameInvalid
+                    | regex.ClassRangeInvalid
+                    | regex.ClassRangeLiteral
+                    | regex.ClassUnclosed
+                    | regex.DecimalEmpty
+                    | regex.DecimalInvalid
+                    | regex.EscapeHexEmpty
+                    | regex.EscapeHexInvalid
+                    | regex.EscapeHexInvalidDigit
+                    | regex.EscapeUnexpectedEof
+                    | regex.EscapeUnrecognized
+                    | regex.FlagDanglingNegation
+                    | regex.FlagDuplicate
+                    | regex.FlagRepeatedNegation
+                    | regex.FlagUnexpectedEof
+                    | regex.FlagUnrecognized
+                    | regex.GroupNameDuplicate
+                    | regex.GroupNameEmpty
+                    | regex.GroupNameInvalid
+                    | regex.GroupNameUnexpectedEof
+                    | regex.GroupUnclosed
+                    | regex.GroupUnopened
+                    | regex.NestLimitExceeded
+                    | regex.RepetitionCountInvalid
+                    | regex.RepetitionCountDecimalEmpty
+                    | regex.RepetitionCountUnclosed
+                    | regex.RepetitionMissing
+                    | regex.SpecialWordBoundaryUnclosed
+                    | regex.SpecialWordBoundaryUnrecognized
+                    | regex.SpecialWordOrRepetitionUnexpectedEof
+                    | regex.UnicodeClassInvalid
+                    | regex.UnicodeNotAllowed
+                    | regex.UnsupportedCollation
+                    | regex.InvalidUtf8 => "the pattern is not valid regex syntax",
+            }
+            return Error(bad(c, "`pattern`: \(why)"))
+        },
+    }
+    let cost = regex.size(re) / PROGRAM_UNIT + 1
+    let search: Search = match regex.dense(re, TABLE_LIMIT) {
+        Some(take table) => Steps(take table),
+        None => Searches(take re),
+    }
+    list.push(mut c.s.patterns, Pattern(search: take search, source: kept, cost))
+    Ok(at)
+}
+
+fn put_name(mut c: Compiler, symbol: u32) -> u32 {
+    let at = next_in(c.s.names)
+    list.push(mut c.s.names, new_name(c, symbol, NONE))
+    at
+}
+
+fn string_value(v: std.json.Json, c: Compiler) -> Result[View[String], Invalid] in v {
+    let Str(t) = v else {
+        return Error(bad(c, "the value must be a string"))
+    }
+    Ok(text.as_string(t))
+}
+
+// JS-3, JS-4. Compiles one member of a schema object into `d`.
+fn keyword(
+    k: String,
+    v: std.json.Json,
+    mut d: Draft,
+    mut c: Compiler,
+    level: u64,
+) -> Result[(), Invalid] {
+    match k {
+        "type" => {
+            d.node.typed = true
+            d.node.types = 0
+            if let Arr(names) = v {
+                for name in names {
+                    let bit = type_name(name, c)?
+                    if d.node.types & bit != 0 {
+                        return Error(bad(c, "the type names must differ"))
+                    }
+                    d.node.types |= bit
+                }
+                if d.node.types == 0 {
+                    return Error(bad(c, "the type list must not be empty"))
+                }
+            } else {
+                d.node.types = type_name(v, c)?
+            }
+        },
+        "const" => {
+            d.has |= HAS_VALUE
+            d.value.constant = add_value(mut c.s, v)
+        },
+        "enum" => {
+            let Arr(xs) = v else {
+                return Error(bad(c, "the value must be an array"))
+            }
+            d.has |= HAS_VALUE
+            d.value.listed = true
+            d.value.choices = reserve(mut c, seq.len(xs))
+            let mut at = wide(d.value.choices.start)
+            for x in xs {
+                let place = add_value(mut c.s, x)
+                c.s.kids[at] = place
+                at += 1
+            }
+        },
+        "minimum" => {
+            d.has |= HAS_NUMBER
+            d.number.minimum = limit(v, mut c)?
+        },
+        "maximum" => {
+            d.has |= HAS_NUMBER
+            d.number.maximum = limit(v, mut c)?
+        },
+        "exclusiveMinimum" => {
+            d.has |= HAS_NUMBER
+            d.number.above = limit(v, mut c)?
+        },
+        "exclusiveMaximum" => {
+            d.has |= HAS_NUMBER
+            d.number.below = limit(v, mut c)?
+        },
+        "multipleOf" => {
+            d.has |= HAS_NUMBER
+            d.number.multiple = limit(v, mut c)?
+            let spelling = text_of(c.s, c.s.numbers[wide(d.number.multiple)].spelling)
+            let Some(step) = to_step(to_decimal(spelling)) else {
+                return Error(bad(c, "the value must be above 0 and have at most 19 digits"))
+            }
+            d.number.step = step
+        },
+        "minLength" => {
+            d.has |= HAS_TEXT
+            d.text.counted = true
+            d.text.least = count(v, c)?
+        },
+        "maxLength" => {
+            d.has |= HAS_TEXT
+            d.text.counted = true
+            d.text.most = count(v, c)?
+        },
+        "pattern" => {
+            d.has |= HAS_TEXT
+            d.text.pattern = pattern(string_value(v, c)?, mut c)?
+        },
+        "format" => {
+            d.has |= HAS_TEXT
+            d.text.formatted = true
+            d.text.format = keep(mut c.s, string_value(v, c)?)
+            c.s.formats = true
+        },
+        "minItems" => {
+            d.has |= HAS_ARRAY
+            d.array.least = count(v, c)?
+        },
+        "maxItems" => {
+            d.has |= HAS_ARRAY
+            d.array.most = count(v, c)?
+        },
+        "uniqueItems" => {
+            d.has |= HAS_ARRAY
+            d.array.unique = match v {
+                True => true,
+                False => false,
+                Null
+                    | Num(..)
+                    | Str(..)
+                    | Arr(..)
+                    | Obj(..) => return Error(bad(c, "the value must be a boolean")),
+            }
+        },
+        "prefixItems" => {
+            d.has |= HAS_ARRAY
+            d.array.prefix = schemas(v, mut c, level)?
+        },
+        "items" => {
+            d.has |= HAS_ARRAY
+            d.array.items = build(v, mut c, level + 1)?
+        },
+        "contains" => {
+            d.has |= HAS_ARRAY
+            d.array.contains = build(v, mut c, level + 1)?
+        },
+        "minContains" => {
+            d.has |= HAS_ARRAY
+            d.array.fewest = count(v, c)?
+        },
+        "maxContains" => {
+            d.has |= HAS_ARRAY
+            d.array.greatest = count(v, c)?
+        },
+        "minProperties" => {
+            d.has |= HAS_OBJECT
+            d.object.fewest = count(v, c)?
+        },
+        "maxProperties" => {
+            d.has |= HAS_OBJECT
+            d.object.most = count(v, c)?
+        },
+        "required" => {
+            d.has |= HAS_OBJECT
+            d.object.needs = name_list(v, mut c)?
+        },
+        "dependentRequired" => {
+            d.has |= HAS_OBJECT
+            let Obj(ms) = v else {
+                return Error(bad(c, "the value must be an object whose values are arrays of strings"))
+            }
+            d.object.links = Span(start: next_in(c.s.links), count: int.narrow(seq.len(ms)))
+            for m in ms {
+                let base = string.byte_len(c.path)
+                std.json_schema.pointer_token(mut c.path, text.as_string(m.key))
+                let asked = name_list(m.value, mut c)?
+                string.truncate(mut c.path, base)
+                let needs = reserve(mut c, wide(asked.count))
+                for i in 0 .. wide(asked.count) {
+                    let symbol = c.wanted[wide(asked.start) + i]
+                    let place = put_name(mut c, symbol)
+                    c.s.kids[wide(needs.start) + i] = place
+                }
+                let symbol = symbol_of(mut c, text.as_string(m.key))
+                let name = put_name(mut c, symbol)
+                list.push(mut c.s.links, Link(name, needs, child: NONE))
+            }
+        },
+        "propertyNames" => {
+            d.has |= HAS_OBJECT
+            d.object.naming = build(v, mut c, level + 1)?
+        },
+        "properties" => {
+            d.has |= HAS_OBJECT
+            d.object.applies = true
+            let Obj(ms) = v else {
+                return Error(not_schemas(c))
+            }
+            let start = next_in(c.s.names)
+            d.object.names = Span(start, count: int.narrow(seq.len(ms)))
+            for m in ms {
+                let symbol = symbol_of(mut c, text.as_string(m.key))
+                let _ = put_name(mut c, symbol)
+            }
+            let mut at = wide(start)
+            for m in ms {
+                let child = member_schema(m, mut c, level)?
+                c.s.names[at].child = child
+                at += 1
+            }
+        },
+        "$defs" | "definitions" => {
+            let Obj(ms) = v else {
+                return Error(not_schemas(c))
+            }
+            for m in ms {
+                let _ = member_schema(m, mut c, level)?
+            }
+        },
+        "patternProperties" => {
+            d.has |= HAS_OBJECT
+            d.object.applies = true
+            let Obj(ms) = v else {
+                return Error(not_schemas(c))
+            }
+            let start = next_in(c.s.matches)
+            d.object.patterns = Span(start, count: int.narrow(seq.len(ms)))
+            list.fill(mut c.s.matches, seq.len(ms), Match(pattern: NONE, child: NONE))
+            let mut at = wide(start)
+            for m in ms {
+                let base = string.byte_len(c.path)
+                std.json_schema.pointer_token(mut c.path, text.as_string(m.key))
+                let source = pattern(text.as_string(m.key), mut c)?
+                string.truncate(mut c.path, base)
+                let child = member_schema(m, mut c, level)?
+                c.s.matches[at] = Match(pattern: source, child)
+                at += 1
+            }
+        },
+        "additionalProperties" => {
+            d.has |= HAS_OBJECT
+            d.object.applies = true
+            d.object.additional = build(v, mut c, level + 1)?
+        },
+        "$ref" | "$dynamicRef" => {
+            d.has |= HAS_COMBO
+            let reference = string_value(v, c)?
+            let target = fragment(reference, k, c)?
+            let dynamic = k != "$ref"
+            // `resolve` puts the subschema here.
+            if dynamic {
+                d.combo.dynamic = 0
+            } else {
+                d.combo.target = 0
+            }
+            list.push(
+                mut c.pending,
+                Pending(node: d.here, dynamic, target: take target, path: string.from(c.path)),
+            )
+        },
+        // One document is one resource, so a dynamic anchor always means the same subschema.
+        "$anchor" | "$dynamicAnchor" => {
+            let name = string_value(v, c)?
+            if !is_anchor(name) {
+                return Error(bad(c, "`\(name)` does not have the form of an anchor"))
+            }
+            if let Some(at) = option.copied(map.get(c.anchors, name)) {
+                if at != d.here {
+                    return Error(bad(c, "the anchor `\(name)` is repeated"))
+                }
+            }
+            map.insert(mut c.anchors, string.from(name), d.here)
+        },
+        "allOf" => {
+            d.has |= HAS_COMBO
+            d.combo.all_of = schemas(v, mut c, level)?
+        },
+        "anyOf" => {
+            d.has |= HAS_COMBO
+            d.combo.any_of = schemas(v, mut c, level)?
+        },
+        "oneOf" => {
+            d.has |= HAS_COMBO
+            d.combo.one_of = schemas(v, mut c, level)?
+        },
+        "not" => {
+            d.has |= HAS_COMBO
+            d.combo.negated = build(v, mut c, level + 1)?
+        },
+        "if" => {
+            d.has |= HAS_COMBO
+            d.combo.test = build(v, mut c, level + 1)?
+        },
+        "then" => {
+            d.has |= HAS_COMBO
+            d.combo.then = build(v, mut c, level + 1)?
+        },
+        "else" => {
+            d.has |= HAS_COMBO
+            d.combo.other = build(v, mut c, level + 1)?
+        },
+        "dependentSchemas" => {
+            d.has |= HAS_COMBO
+            let Obj(ms) = v else {
+                return Error(not_schemas(c))
+            }
+            let start = next_in(c.s.links)
+            d.combo.links = Span(start, count: int.narrow(seq.len(ms)))
+            list.fill(mut c.s.links, seq.len(ms), Link(name: NONE, needs: EMPTY, child: NONE))
+            let mut at = wide(start)
+            for m in ms {
+                let symbol = symbol_of(mut c, text.as_string(m.key))
+                let name = put_name(mut c, symbol)
+                let child = member_schema(m, mut c, level)?
+                c.s.links[at] = Link(name, needs: EMPTY, child)
+                at += 1
+            }
+        },
+        "unevaluatedItems" => {
+            d.has |= HAS_COMBO
+            d.combo.rest_items = build(v, mut c, level + 1)?
+        },
+        "unevaluatedProperties" => {
+            d.has |= HAS_COMBO
+            d.combo.rest_members = build(v, mut c, level + 1)?
+        },
+        "$schema" => {
+            if level != 1 {
+                return Error(bad(c, "`$schema` is supported at the root only"))
+            }
+            let dialect = string_value(v, c)?
+            if dialect != "https://json-schema.org/draft/2020-12/schema" {
+                return Error(bad(
+                    c,
+                    "only the dialect https://json-schema.org/draft/2020-12/schema is supported",
+                ))
+            }
+        },
+        "$id" => {
+            if level != 1 {
+                return Error(bad(c, "`$id` is supported at the root only"))
+            }
+            let id = string_value(v, c)?
+            if let Some(_) = std.string.find(id, 0, "#") {
+                return Error(bad(c, "`$id` must not have a fragment"))
+            }
+        },
+        "title"
+            | "description"
+            | "$comment"
+            | "default"
+            | "examples"
+            | "deprecated"
+            | "readOnly"
+            | "writeOnly"
+            | "contentEncoding"
+            | "contentMediaType"
+            | "contentSchema" => (),
+        _ => return Error(bad(c, "the keyword `\(k)` is not supported")),
+    }
+    Ok(())
+}
+
+// Compiles the subschema at `c.path` and returns its place.
+fn build(x: std.json.Json, mut c: Compiler, level: u64) -> Result[u32, Invalid] {
+    if level > c.depth {
+        return Error(bad(c, "the schema nests deeper than the depth bound of \(c.depth)"))
+    }
+    let here = next_in(c.s.nodes)
+    let mut d = blank(here)
+    list.push(mut c.s.nodes, d.node)
+    map.insert(mut c.places, string.from(c.path), here)
+    match x {
+        True => {
+            d.node.kind = Anything
+        },
+        False => {
+            d.node.kind = Nothing
+        },
+        Obj(ms) => {
+            for m in ms {
+                let base = string.byte_len(c.path)
+                std.json_schema.pointer_token(mut c.path, text.as_string(m.key))
+                keyword(text.as_string(m.key), m.value, mut d, mut c, level)?
+                string.truncate(mut c.path, base)
+            }
+            let refers = d.combo.target != NONE || d.combo.dynamic != NONE
+            d.node.alias = refers && seq.len(ms) == 1
+        },
+        Null | Num(..) | Str(..) | Arr(..) => return Error(bad(
+            c, "a schema must be an object or a boolean",
+        )),
+    }
+    if !d.node.alias && d.node.kind != Nothing {
+        finish(mut d, mut c)
+    }
+    c.s.nodes[wide(here)] = d.node
+    Ok(here)
+}
+
+// Puts the rules of `d` into their tables and finds what `fits` may accept at once.
+fn finish(mut d: Draft, mut c: Compiler) {
+    if d.has & HAS_VALUE != 0 {
+        d.node.value = next_in(c.s.value_rules)
+        list.push(mut c.s.value_rules, d.value)
+    }
+    if d.has & HAS_NUMBER != 0 {
+        d.node.number = next_in(c.s.number_rules)
+        list.push(mut c.s.number_rules, d.number)
+    }
+    if d.has & HAS_TEXT != 0 {
+        d.node.text = next_in(c.s.text_rules)
+        list.push(mut c.s.text_rules, d.text)
+    }
+    if d.has & HAS_ARRAY != 0 {
+        d.node.array = next_in(c.s.array_rules)
+        list.push(mut c.s.array_rules, d.array)
+    }
+    if d.has & HAS_OBJECT != 0 {
+        join_names(mut d.object, mut c)
+        d.node.object = next_in(c.s.object_rules)
+        list.push(mut c.s.object_rules, d.object)
+    }
+    if d.has & HAS_COMBO != 0 {
+        d.node.combo = next_in(c.s.combos)
+        list.push(mut c.s.combos, d.combo)
+        return ()
+    }
+    if d.has & HAS_VALUE != 0 {
+        if d.node.types & T_STRING != 0 && d.has & HAS_TEXT == 0 {
+            d.node.words = words(d.value, mut c.s)
+        }
+        return ()
+    }
+    d.node.plain_words = true
+    if d.node.types & T_STRING != 0 && d.text.pattern == NONE {
+        // A code point takes one to four bytes.
+        let least = int.saturating_sub(int.saturating_mul(d.text.least, 4), 3)
+        let end = order.min(int.saturating_add(d.text.most, 1), STRING_UNIT)
+        if least < end {
+            d.node.least = int.narrow(least)
+            d.node.room = int.narrow(end - least)
+        }
+    }
+    let most = if d.node.types & T_NUMBER != 0 {
+        RANGE_PLACES
+    } else if d.node.types & T_INTEGER != 0 {
+        1
+    } else {
+        0
+    }
+    if d.has & HAS_NUMBER == 0 {
+        d.node.places = int.narrow(most)
+        return ()
+    }
+    if d.number.multiple != NONE {
+        return ()
+    }
+    d.node.ranges = next_in(c.s.ranges)
+    for places in 0 .. most {
+        let Some(range) = range_of(c.s, d.number, places) else {
+            break
+        }
+        list.push(mut c.s.ranges, range)
+        d.node.places += 1
+    }
+}
+
+// The texts of a `const` or an `enum` of nothing but short strings, or none.
+fn words(rule: ValueRule, mut s: Schema) -> Span {
+    let start = next_in(s.words)
+    let single = rule.constant != NONE
+    if single == rule.listed {
+        return EMPTY
+    }
+    let count = if single {
+        1u64
+    } else {
+        wide(rule.choices.count)
+    }
+    for i in 0 .. count {
+        let at = if single {
+            rule.constant
+        } else {
+            s.kids[wide(rule.choices.start) + i]
+        }
+        let key = if let VStr(word) = s.values[wide(at)] {
+            key_of(text_of(s, word))
+        } else {
+            Key(size: U64_MAX, head: 0, tail: 0)
+        }
+        if key.size > 16 {
+            list.truncate(mut s.words, wide(start))
+            return EMPTY
+        }
+        list.push(mut s.words, key)
+    }
+    Span(start, count: int.narrow(count))
+}
+
+// Puts the names of `required` beside those of `properties`.
+fn join_names(mut rule: ObjectRule, mut c: Compiler) {
+    let first = wide(rule.names.start)
+    let mut count = wide(rule.names.count)
+    for i in 0 .. count {
+        let symbol = c.s.names[first + i].symbol
+        c.known[wide(symbol)].place = int.narrow(i + 1)
+    }
+    let asked = rule.needs
+    let mut start = first
+    if first + count != list.len(c.s.names) && asked.count != 0 {
+        start = list.len(c.s.names)
+        for i in 0 .. count {
+            let name = c.s.names[first + i]
+            list.push(mut c.s.names, name)
+        }
+    }
+    let needs = reserve(mut c, wide(asked.count))
+    for i in 0 .. wide(asked.count) {
+        let symbol = c.wanted[wide(asked.start) + i]
+        let mut place = wide(c.known[wide(symbol)].place)
+        if place == 0 {
+            let _ = put_name(mut c, symbol)
+            count += 1
+            place = count
+            c.known[wide(symbol)].place = int.narrow(place)
+        }
+        c.s.names[start + place - 1].required = true
+        c.s.kids[wide(needs.start) + i] = int.narrow(place - 1)
+        if place <= 64 {
+            rule.needed |= 1 << (place - 1)
+        }
+    }
+    for i in 0 .. count {
+        let name = c.s.names[start + i]
+        c.known[wide(name.symbol)].place = 0
+        if i < 32 {
+            rule.prints[i] = name.print
+        }
+    }
+    rule.names = Span(start: int.narrow(start), count: int.narrow(count))
+    rule.needs = needs
+    if count > 32 {
+        let mut places: List[u32] = list.new()
+        for i in 0 .. count {
+            list.push(mut places, int.narrow(i))
+        }
+        let s = view c.s
+        list.sort_stable(
+            mut places,
+            scoped fn(a: u32, b: u32) -> Order {
+                let x = s.names[start + wide(a)]
+                let y = s.names[start + wide(b)]
+                compare_names(x.key, text_of(s, x.text), y.key, text_of(s, y.text))
+            },
+        )
+        rule.sorted = next_in(c.s.sorted)
+        list.append(mut c.s.sorted, places)
+    }
+}
+
+fn resolve(mut c: Compiler) -> Result[(), Invalid] {
+    for i in 0 .. list.len(c.pending) {
+        let entry = view c.pending[i]
+        let known = if entry.target == "" || string.starts_with(entry.target, "/") {
+            option.copied(map.get(c.places, entry.target))
+        } else {
+            option.copied(map.get(c.anchors, entry.target))
+        }
+        let Some(target) = known else {
+            let k = if entry.dynamic {
+                "$dynamicRef"
+            } else {
+                "$ref"
+            }
+            return Error(Invalid(
+                path: string.from(entry.path),
+                reason: "`\(k)` does not name a subschema of this document",
+            ))
+        }
+        let (at, dynamic) = (wide(entry.node), entry.dynamic)
+        let node = c.s.nodes[at]
+        if node.alias {
+            c.s.nodes[at].target = target
+        } else if dynamic {
+            c.s.combos[wide(node.combo)].dynamic = target
+        } else {
+            c.s.combos[wide(node.combo)].target = target
+        }
+    }
+    Ok(())
+}
+
+// The links that `end_of` follows at most.
+const HOPS: u32 = 8
+
+// The end of a chain of `$ref` from `at` and its links. A longer chain is not followed.
+fn end_of(s: Schema, at: u32) -> (u32, u32) {
+    if at == NONE {
+        return (at, 0)
+    }
+    let mut here = at
+    let mut hops = 0u32
+    while s.nodes[wide(here)].alias {
+        if hops == HOPS {
+            return (at, 0)
+        }
+        here = s.nodes[wide(here)].target
+        hops += 1
+    }
+    (here, hops)
+}
+
+// Follows the references that a member or an item meets first.
+fn shorten(mut s: Schema) {
+    for i in 0 .. list.len(s.array_rules) {
+        let (end, hops) = end_of(s, s.array_rules[i].items)
+        s.array_rules[i].quick = end
+        s.array_rules[i].hops = hops
+    }
+    for i in 0 .. list.len(s.object_rules) {
+        let rule = s.object_rules[i]
+        let (end, hops) = end_of(s, rule.additional)
+        let mut most = hops
+        let start = wide(rule.names.start)
+        for at in start .. start + wide(rule.names.count) {
+            let (quick, hops) = end_of(s, s.names[at].child)
+            s.names[at].quick = quick
+            most = order.max(most, hops)
+        }
+        s.object_rules[i].additional_quick = end
+        s.object_rules[i].hops = most
+    }
+    for i in 0 .. list.len(s.nodes) {
+        let node = s.nodes[i]
+        let alone = !node.typed
+            && node.value == NONE
+            && node.number == NONE
+            && node.text == NONE
+            && node.array == NONE
+            && node.object == NONE
+        if node.combo != NONE && alone {
+            if let Some(tag) = tag_of(mut s, s.combos[wide(node.combo)]) {
+                s.nodes[i].fork = next_in(s.tags)
+                list.push(mut s.tags, tag)
+            }
+        }
+    }
+}
+
+// The names tried as a tag, from the first branch.
+const TAG_NAMES: u64 = 4
+
+// The tag that tells the branches of an `anyOf` or a `oneOf` with nothing beside it apart.
+fn tag_of(mut s: Schema, combo: Combo) -> Option[Tag] {
+    let branches = if combo.any_of.count != 0 {
+        combo.any_of
+    } else {
+        combo.one_of
+    }
+    let bare = Combo(
+        target: NONE,
+        dynamic: NONE,
+        all_of: EMPTY,
+        any_of: combo.any_of,
+        one_of: combo.one_of,
+        negated: NONE,
+        test: NONE,
+        then: NONE,
+        other: NONE,
+        links: EMPTY,
+        rest_items: NONE,
+        rest_members: NONE,
+    )
+    if combo != bare
+        || combo.any_of.count != 0 && combo.one_of.count != 0
+        || branches.count < 2
+        || branches.count > 255 {
+        return None
+    }
+    let (first, _) = end_of(s, s.kids[wide(branches.start)])
+    let object = s.nodes[wide(first)].object
+    if object == NONE {
+        return None
+    }
+    let names = s.object_rules[wide(object)].names
+    let mut tried = 0u64
+    for at in wide(names.start) .. wide(names.start) + wide(names.count) {
+        let name = s.names[at]
+        if tried == TAG_NAMES {
+            break
+        }
+        if word_in(s, name.child) != None {
+            tried += 1
+            if let Some(tag) = tag_by(mut s, branches, name) {
+                return Some(tag)
+            }
+        }
+    }
+    None
+}
+
+// The string that a node gives as `const`.
+fn word_in(s: Schema, at: u32) -> Option[Span] {
+    if at == NONE {
+        return None
+    }
+    let node = s.nodes[wide(at)]
+    if node.value == NONE || node.types & T_STRING == 0 {
+        return None
+    }
+    let constant = s.value_rules[wide(node.value)].constant
+    if constant == NONE {
+        return None
+    }
+    if let VStr(word) = s.values[wide(constant)] {
+        Some(word)
+    } else {
+        None
+    }
+}
+
+// JS-2. A tag stands for the `const` that each branch meets first: a branch with a keyword that costs
+// more units before `properties` than `cost` counts has none.
+fn tag_by(mut s: Schema, branches: Span, name: Name) -> Option[Tag] {
+    let mut consts: List[Span] = list.new()
+    let mut cost = 0u64
+    let mut levels = 0u64
+    for i in 0 .. wide(branches.count) {
+        let at = s.kids[wide(branches.start) + i]
+        let (end, hops) = end_of(s, at)
+        let node = s.nodes[wide(end)]
+        if node.object == NONE || node.value != NONE || node.types & T_OBJECT == 0 {
+            return None
+        }
+        let rule = s.object_rules[wide(node.object)]
+        if rule.naming != NONE || rule.links.count != 0 {
+            return None
+        }
+        let place = place_of(s, rule, name.key, text_of(s, name.text), U64_MAX)
+        if place == U64_MAX {
+            return None
+        }
+        let word = word_in(s, s.names[wide(rule.names.start) + place].child)?
+        list.push(mut consts, word)
+        // The branch and its `$ref`, the names, and the member, its subschema and the comparison.
+        cost += 4 + wide(hops) + wide(rule.needs.count) + wide(word.count) / STRING_UNIT
+        levels = order.max(levels, 1 + wide(hops))
+    }
+    let start = list.len(s.slots)
+    for bits in 6u32 .. 11 {
+        list.fill(mut s.slots, 1 << int.widen(bits), 0)
+        let mut free = true
+        for i in 0 .. list.len(consts) {
+            let at = start + slot_of(key_of(text_of(s, consts[i])), bits)
+            free = free && s.slots[at] == 0
+            s.slots[at] = int.narrow(i + 1)
+        }
+        if free {
+            return Some(Tag(
+                key: name.key,
+                text: name.text,
+                branches,
+                start: int.narrow(start),
+                bits,
+                cost,
+                levels,
+            ))
+        }
+        list.truncate(mut s.slots, start)
+    }
+    None
+}
+
+fn slot_of(word: Key, bits: u32) -> u64 {
+    mixed(word.head, word.tail ^ word.size) >> int.widen(64 - bits)
+}
+
+/// JS-1. Checks a whole schema document once and compiles it. The result is `Invalid` for
+/// every document JS-3 to JS-5 do not fully support.
+pub fn compile(schema: std.json.Json, bounds: Bounds) -> Result[Schema, Invalid] {
+    let mut path = string.new()
+    let mut unlimited = U64_MAX
+    if let Flaw(why) = scan(schema, mut path, mut unlimited) {
+        return Error(Invalid(path: forward_path(mut path), reason: string.from(why)))
+    }
+    let depth = order.min(bounds.depth, MAX_DEPTH)
+    let mut c = Compiler(
+        s: hollow(),
+        places: map.new(),
+        anchors: map.new(),
+        pending: list.new(),
+        symbols: map.new(),
+        known: list.new(),
+        wanted: list.new(),
+        sources: map.new(),
+        path: string.new(),
+        depth,
+    )
+    c.s.depth = depth
+    c.s.work = bounds.work
+    // The ranges of a node without a limit.
+    let all = Range(low: int.I64_MIN, high: int.I64_MAX, first: int.I64_MIN, last: int.I64_MAX)
+    list.fill(mut c.s.ranges, RANGE_PLACES, all)
+    let _ = build(schema, mut c, 1)?
+    resolve(mut c)?
+    shorten(mut c.s)
+    Ok(replace(mut c.s, hollow()))
+}

@@ -311,12 +311,12 @@ fn js8_first_error_path() -> Result[(), String] {
     )?
     want(
         run(
-            "{\"properties\":{\"a~b\":{\"allOf\":[true,{\"uniqueItems\":true}]}}}",
+            "{\"properties\":{\"a~b\":{\"allOf\":[true,{\"$vocabulary\":{}}]}}}",
             "1",
             jsonschema.defaults(),
             None,
         ),
-        Refused("/properties/a~0b/allOf/1/uniqueItems"),
+        Refused("/properties/a~0b/allOf/1/$vocabulary"),
         "unsupported keyword",
     )?
     want(

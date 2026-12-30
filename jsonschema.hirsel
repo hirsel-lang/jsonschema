@@ -8,6 +8,9 @@ const DEFAULT_WORK: u64 = 1000000
 
 const U64_MAX: u64 = 18446744073709551615
 
+// The place of nothing in a table of `Schema`.
+const NONE: u32 = 4294967295
+
 // Bytes of string that one work unit pays for (JS-2).
 const STRING_UNIT: u64 = 256
 
@@ -28,11 +31,7 @@ const T_STRING: u8 = 32
 
 const T_INTEGER: u8 = 64
 
-const KIND_OBJECT: u8 = 0
-
-const KIND_TRUE: u8 = 1
-
-const KIND_FALSE: u8 = 2
+const T_ANY: u8 = 127
 
 /// JS-2. The limits of one schema. `depth` above 64 is read as 64.
 pub type Bounds {
@@ -53,181 +52,230 @@ pub type Bound: key = Depth | Work
 /// instance. `Exceeded` is not a verdict on the value.
 pub type Failure = Violation(path: String, reason: String) | Exceeded(Bound)
 
-// An exact decimal: digits without leading or trailing zeros, times ten to the `scale`.
-// `top` is the power of ten just above the first digit. Zero has no digits.
-type Decimal: shareable + send {
-    negative: bool,
-    digits: Bytes,
-    scale: i64,
-    top: i64,
+// `count` entries of a table of `Schema` from `start` on.
+type Span: key + plain + shareable + send {
+    start: u32,
+    count: u32,
 }
 
-// A number of at most 19 digits and no exponent: `digits` / 10^`places`. Zero is not negative.
-type Short: shareable + send {
-    negative: bool,
-    digits: u64,
-    places: u64,
+// The length of a text and two words that hold every byte of it up to 16 bytes. A longer text has
+// more bytes than the words show.
+type Key: key + plain + shareable + send {
+    size: u64,
+    head: u64,
+    tail: u64,
 }
 
-// A number of the schema document. `short` is None when it does not fit one.
-type Number: shareable + send {
-    spelling: String,
-    short: Option[Short],
-    value: Decimal,
-}
-
-// The integers from `low` to `high`. `first` and `last` are the same ends, `packed`.
-type Range: plain + shareable + send {
-    low: i64,
-    high: i64,
-    first: i64,
-    last: i64,
-}
-
-type Pair: shareable + send {
-    key: String,
-    value: Value,
-}
-
-// An owned copy of a `const` or `enum` value from the schema document.
-type Value: shareable + send =
+// A `const` or `enum` value of the schema document, with its parts after it in the table. Each
+// member of a VObj is a VStr and a value.
+type Value: plain + shareable + send =
     VNull
     | VFalse
     | VTrue
-    | VNum(Number)
-    | VStr(String)
-    | VArr(List[Value])
-    | VObj(List[Pair])
+    | VNum(u32)
+    | VStr(Span)
+    | VArr(u64)
+    | VObj(u64)
 
-// A member name that `properties` or `required` holds, and its subschema in `properties`.
-type Name: shareable + send {
-    text: String,
-    key: Key,
-    child: Option[u64],
-}
+type Kind: key + plain + shareable + send = Anything | Nothing | Rules
 
-// How a branch of `anyOf` or `oneOf` can refuse an object by its member names or its tag, which
-// is a member that `properties` gives a string `const`.
-type Guard: shareable + send {
-    // The applications from the branch to the subschema that refuses, through each `$ref`.
-    steps: u64,
-    // The place in `Split.names` of each required name. `needed` holds them as bits.
-    needs: List[u64],
-    needed: u64,
-    // The place of each tag and the subschema that holds its `const`.
-    tags: List[(u64, u64)],
-}
-
-// The names that the guards of one `anyOf` or `oneOf` look for: at most 64, of at most 64 bytes,
-// because every `$ref` to a subschema copies them.
-type Split: shareable + send {
-    names: List[String],
-    places: Map[String, u64],
-    marks: u64,
-    guards: List[Option[Guard]],
-}
-
-// What one object shows every guard of a split: the names it has and the place of its first one.
-type Shown {
-    ready: bool,
-    seen: u64,
-    first: u64,
-}
-
-// One compiled subschema. Subschemas are named by their index in `Schema.nodes`.
-type Node: shareable + send {
-    kind: u8,
-    // Whether it holds no const, enum, $ref, allOf, anyOf, oneOf or not.
-    bare: bool,
-    // Whether it is bare and holds no pattern or format either.
-    leaf: bool,
-    // Whether `$ref` is its only keyword.
-    alias: bool,
-    // Whether `anyOf` or `oneOf` is its only keyword.
-    branched: bool,
-    // Whether it is also told apart by a tag.
-    fork: bool,
-    tag: Option[Tag],
-    // The texts of up to 16 bytes that are all a node with a `const` or an `enum` accepts.
-    words: List[Key],
+// One compiled subschema: what its keywords ask of each type of value. NONE stands for a table in
+// which it has nothing.
+type Node: plain + shareable + send {
+    kind: Kind,
     typed: bool,
+    // T_ANY without `type`.
     types: u8,
-    constant: Option[Value],
-    choices: Option[List[Value]],
-    minimum: Option[Number],
-    maximum: Option[Number],
-    above: Option[Number],
-    below: Option[Number],
-    // The digits, read as an integer, that a leaf accepts with 0, 1 and more decimal places.
-    ranges: List[Range],
-    min_length: Option[u64],
-    max_length: Option[u64],
-    pattern: Option[u64],
-    format: Option[String],
-    min_items: Option[u64],
-    max_items: Option[u64],
-    prefix: List[u64],
-    items: Option[u64],
-    required: List[String],
+    // Whether `$ref` or `$dynamicRef` is its only keyword. `target` is the place it names.
+    alias: bool,
+    target: u32,
+    // The place in `Schema.tags` when it is an `anyOf` or a `oneOf` whose branches a tag tells apart.
+    fork: u32,
+    // Whether it accepts null, true and false of its types.
+    plain_words: bool,
+    // The ranges of the numbers it accepts with 0, 1 and more decimal places.
+    places: u8,
+    ranges: u32,
+    // It accepts each string of `least` bytes or more, but fewer than `room` more.
+    least: u32,
+    room: u32,
+    // The strings it accepts, when `const` or `enum` lists short ones and nothing else matters.
+    words: Span,
+    value: u32,
+    number: u32,
+    text: u32,
+    array: u32,
+    object: u32,
+    combo: u32,
+}
+
+// `const` and `enum`. `constant` and each kid in `choices` are places in `Schema.values`.
+type ValueRule: plain + shareable + send {
+    constant: u32,
+    listed: bool,
+    choices: Span,
+}
+
+type NumberRule: plain + shareable + send {
+    minimum: u32,
+    maximum: u32,
+    above: u32,
+    below: u32,
+    multiple: u32,
+    step: Step,
+}
+
+type TextRule: plain + shareable + send {
+    counted: bool,
+    least: u64,
+    most: u64,
+    pattern: u32,
+    formatted: bool,
+    format: Span,
+}
+
+type ArrayRule: plain + shareable + send {
+    least: u64,
+    most: u64,
+    unique: bool,
+    prefix: Span,
+    items: u32,
+    // The end of the `$ref` chain from `items`, and the links to it.
+    quick: u32,
+    hops: u32,
+    contains: u32,
+    fewest: u64,
+    greatest: u64,
+}
+
+// A member name of an object rule. The names of `properties` come first, as they are written.
+type Name: plain + shareable + send {
+    key: Key,
+    text: Span,
+    symbol: u32,
+    child: u32,
+    // The end of the `$ref` chain from `child`.
+    quick: u32,
+    required: bool,
+    print: u8,
+}
+
+type ObjectRule: plain + shareable + send {
+    fewest: u64,
+    most: u64,
+    names: Span,
+    // The `print` of the first names.
+    prints: Inline[u8, 32],
+    // The places of more names than `prints` holds, in the order of `compare_names`.
+    sorted: u32,
     // The place in `names` of each required name. Those below 64 are also bits of `needed`.
-    needs: List[u64],
+    needs: Span,
     needed: u64,
-    has_properties: bool,
-    // The names of `properties` in the order written, then the other required ones.
-    names: List[Name],
-    places: Map[String, u64],
-    // The `mark` of every name, to tell most other names without hashing them.
-    marks: u64,
-    additional: Option[u64],
-    target: Option[u64],
-    all_of: List[u64],
-    any_of: List[u64],
-    one_of: List[u64],
-    any_split: Option[Split],
-    one_split: Option[Split],
-    negated: Option[u64],
+    // `dependentRequired`.
+    links: Span,
+    // Whether a member can meet a subschema by its name.
+    applies: bool,
+    additional: u32,
+    additional_quick: u32,
+    patterns: Span,
+    naming: u32,
+    // The most links between a child and its `quick`.
+    hops: u32,
+}
+
+// One name of `dependentRequired` and the names it asks for, or one name of `dependentSchemas` and its
+// subschema. Names are places in `Schema.names`; `needs` is a run of `Schema.kids`.
+type Link: plain + shareable + send {
+    name: u32,
+    needs: Span,
+    child: u32,
+}
+
+// One `patternProperties` entry.
+type Match: plain + shareable + send {
+    pattern: u32,
+    child: u32,
+}
+
+// The keywords that apply a subschema to the value itself.
+type Combo: key + plain + shareable + send {
+    target: u32,
+    dynamic: u32,
+    all_of: Span,
+    any_of: Span,
+    one_of: Span,
+    negated: u32,
+    test: u32,
+    then: u32,
+    other: u32,
+    links: Span,
+    rest_items: u32,
+    rest_members: u32,
+}
+
+// A member name that tells the branches of an `anyOf` or a `oneOf` apart. Each branch gives it another
+// string `const` and refuses an object by it.
+type Tag: plain + shareable + send {
+    key: Key,
+    text: Span,
+    branches: Span,
+    // The branch of each `const` plus one, at the `slot_of` its text among 2^`bits` from `start` of
+    // `Schema.slots` on. The others hold 0.
+    start: u32,
+    bits: u32,
+    // The most units the branches charge to refuse an object, without those for its members.
+    cost: u64,
+    // The most levels from a branch down to the `const`.
+    levels: u64,
 }
 
 // The most transitions, of two bytes, in the whole automaton of a pattern.
 const TABLE_LIMIT: u64 = 2048
 
+// How a pattern finds a match. `Begins` and `Is` compare a text with a literal.
+type Search: shareable + send =
+    Begins(Span)
+    | Is(Span)
+    | Searches(regex.Regex)
+    // The whole automaton of a small pattern. A search with it needs no scratch.
+    | Steps(regex.Dense)
+
 // JS-6a. One compiled `pattern`. `cost` is the work units per started 256 bytes searched.
 type Pattern: shareable + send {
-    re: regex.Regex,
-    // Its whole automaton, if that is small. A search with it needs no scratch.
-    table: Option[regex.Dense],
-    source: String,
+    search: Search,
+    source: Span,
     cost: u64,
 }
 
 /// JS-1. A compiled schema. It owns its tables and borrows nothing from the document.
 pub opaque type Schema: shareable + send {
     nodes: List[Node],
+    // Runs of places: subschemas, required names and `enum` values.
+    kids: List[u32],
+    names: List[Name],
+    sorted: List[u32],
+    links: List[Link],
+    matches: List[Match],
+    value_rules: List[ValueRule],
+    number_rules: List[NumberRule],
+    text_rules: List[TextRule],
+    array_rules: List[ArrayRule],
+    object_rules: List[ObjectRule],
+    combos: List[Combo],
+    ranges: List[Range],
+    words: List[Key],
+    values: List[Value],
+    numbers: List[Number],
+    decimals: List[Decimal],
+    texts: String,
     patterns: List[Pattern],
-    // Whether `judge` can read it.
-    quick: bool,
+    tags: List[Tag],
+    slots: List[u8],
     // Whether it holds a `format`.
     formats: bool,
     depth: u64,
     work: u64,
 }
-
-type Pending {
-    node: u64,
-    target: String,
-    path: String,
-}
-
-type Compiler {
-    nodes: List[Node],
-    patterns: List[Pattern],
-    places: Map[String, u64],
-    pending: List[Pending],
-    path: String,
-    depth: u64,
-}
-
-type Scan = Clean | Flaw(String) | Tired
 
 type Stop = Failed | Spent(Bound)
 
@@ -240,6 +288,15 @@ type Run {
     met: u64,
     // The search scratch of each pattern that has met two.
     scratch: List[Option[regex.Cache]],
+    // Whether an `unevaluated` keyword waits for the marks of the value at hand. `marks` then holds
+    // one bit for each evaluated member or item of it from `layer` on.
+    track: bool,
+    layer: u64,
+    marks: List[u64],
+}
+
+fn wide(x: u32) -> u64 {
+    int.widen(x)
 }
 
 /// JS-2. Depth 64 and one million work units.
@@ -247,2126 +304,18 @@ pub fn defaults() -> Bounds {
     Bounds(depth: MAX_DEPTH, work: DEFAULT_WORK)
 }
 
-fn byte_at(s: String, i: u64) -> u8 {
-    string.as_bytes(s)[i]
-}
-
-// JS-7. Whether the exponent of a JSON number has at most nine significant digits.
-fn exponent_fits(s: String) -> bool {
-    let data = string.as_bytes(s)
-    let size = list.len(data)
-    if size < 12 {
-        return true
-    }
-    let Some(marker) = list.find_byte2(data, 0, size, b'e', b'E') else {
-        return true
-    }
-    let mut i = marker + 1
-    if byte_at(s, i) == b'-' || byte_at(s, i) == b'+' {
-        i += 1
-    }
-    while i < size && byte_at(s, i) == b'0' {
-        i += 1
-    }
-    size - i <= 9
-}
-
-// JS-7. Reads a JSON number whose exponent fits.
-fn to_decimal(s: String) -> Decimal {
-    let size = string.byte_len(s)
-    let mut digits: Bytes = list.new()
-    let minus = byte_at(s, 0) == b'-'
-    let mut i: u64 = if minus {
-        1
-    } else {
-        0
-    }
-    let mut fractional = false
-    let mut scale: i64 = 0
-    while i < size && byte_at(s, i) != b'e' && byte_at(s, i) != b'E' {
-        let byte = byte_at(s, i)
-        if byte == b'.' {
-            fractional = true
-        } else {
-            if fractional {
-                scale -= 1
-            }
-            if byte != b'0' || list.len(digits) != 0 {
-                list.push(mut digits, byte)
-            }
-        }
-        i += 1
-    }
-    while list.len(digits) != 0 && digits[list.len(digits) - 1] == b'0' {
-        let _ = list.pop(mut digits)
-        scale += 1
-    }
-    if list.len(digits) == 0 {
-        return Decimal(negative: false, digits: take digits, scale: 0, top: 0)
-    }
-    if i < size {
-        i += 1
-        let mut sign: i64 = 1
-        if byte_at(s, i) == b'-' {
-            sign = -1
-            i += 1
-        } else if byte_at(s, i) == b'+' {
-            i += 1
-        }
-        let magnitude = result
-            .unwrap(int.parse_decimal_span(string.as_bytes(s), i, size, 999999999))
-        let exponent: i64 = int.narrow(magnitude)
-        scale += sign * exponent
-    }
-    let width: i64 = int.narrow(list.len(digits))
-    let top = scale + width
-    Decimal(negative: minus, digits: take digits, scale, top)
-}
-
-const TENS: Inline[
-    u64,
-    19,
-] = [
-    1,
-    10,
-    100,
-    1000,
-    10000,
-    100000,
-    1000000,
-    10000000,
-    100000000,
-    1000000000,
-    10000000000,
-    100000000000,
-    1000000000000,
-    10000000000000,
-    100000000000000,
-    1000000000000000,
-    10000000000000000,
-    100000000000000000,
-    1000000000000000000,
-]
-
-// The first eight bytes of a text, the last of them in the lowest place. `size` is the text's
-// length and is not 0. A shorter text leaves zeros in the high places.
-fn word_of(raw: Bytes, size: u64) -> u64 {
-    if size >= 4 {
-        let rest = order.min(size, 8) - 4
-        let high: u32 = list.word_be(raw, 0)
-        let low: u32 = list.word_be(raw, rest)
-        return (int.widen(high) << (rest * 8)) | int.widen(low)
-    }
-    let middle = size / 2
-    let last = size - 1
-    (int.widen(raw[0]) << (last * 8))
-        | (int.widen(raw[middle]) << ((last - middle) * 8))
-        | int.widen(raw[last])
-}
-
-// JS-7. Reads a JSON number without an exponent whose digits fit one word.
-fn to_short(s: String) -> Option[Short] {
-    let data = string.as_bytes(s)
-    let size = list.len(data)
-    let minus = data[0] == b'-'
-    let mut i: u64 = if minus {
-        1
-    } else {
-        0
-    }
-    if size - i > 19 {
-        return None
-    }
-    let mut digits = 0u64
-    let mut point = size
-    while i < size {
-        let digit = int.wrapping_sub(data[i], b'0')
-        if digit <= 9 {
-            digits = int.wrapping_add(int.wrapping_mul(digits, 10), int.widen(digit))
-        } else if data[i] == b'.' {
-            point = i + 1
-        } else {
-            return None
-        }
-        i += 1
-    }
-    Some(Short(negative: minus && digits != 0, digits, places: size - point))
-}
-
-fn number(s: String) -> Number {
-    Number(spelling: string.from(s), short: to_short(s), value: to_decimal(s))
-}
-
-// JS-7. Exact order of the number spelled `s`, whose short form is `short`, and `b`.
-fn order_of(s: String, short: Option[Short], b: Number) -> Order {
-    let (Some(x), Some(y)) = (short, b.short) else {
-        return compare(to_decimal(s), b.value)
-    }
-    short_order(x, y)
-}
-
-fn short_order(x: Short, y: Short) -> Order {
-    if x.negative != y.negative {
-        return if x.negative {
-            Less
-        } else {
-            Greater
-        }
-    }
-    let size = if x.places == y.places {
-        order.compare(x.digits, y.digits)
-    } else {
-        order.compare(
-            int.mul_wide(x.digits, TENS[y.places]),
-            int.mul_wide(y.digits, TENS[x.places]),
-        )
-    }
-    if x.negative {
-        order.reverse(size)
-    } else {
-        size
-    }
-}
-
-// The most decimal places a leaf has a range for.
-const RANGE_PLACES: u64 = 8
-
-// The digits of a `Short` in a range are below this. So a bound past it may stop at the end of i64.
-const RANGE_DIGITS: u64 = 1000000000000000000
-
-// The integers next to `limit` * 10^`places`: the greatest not above it and the least not below it.
-fn near(limit: Number, places: u64) -> Option[(i64, i64)] {
-    let Some(short) = limit.short else {
-        return None
-    }
-    let size: i64 = int.try_narrow(short.digits)?
-    let digits = if short.negative {
-        -size
-    } else {
-        size
-    }
-    if short.places <= places {
-        let exact = int.saturating_mul(digits, int.narrow(TENS[places - short.places]))
-        return Some((exact, exact))
-    }
-    let unit: i64 = int.narrow(TENS[short.places - places])
-    Some((int.div_floor(digits, unit), int.div_ceil(digits, unit)))
-}
-
-// An integer with one byte for each decimal digit, which keeps the order of the integers. One of
-// more than eight digits goes to the end of i64.
-fn packed(x: i64) -> i64 {
-    if x > 99999999 {
-        return int.I64_MAX
-    }
-    if x < -99999999 {
-        return int.I64_MIN
-    }
-    let mut rest = int.unsigned_abs(x)
-    let mut digits = 0u64
-    for place in 0u64 .. 8 {
-        digits |= (rest % 10) << (place * 8)
-        rest /= 10
-    }
-    let size: i64 = int.narrow(digits)
-    if x < 0 {
-        -size
-    } else {
-        size
-    }
-}
-
-// JS-7. Whether a numeric leaf with these ranges accepts the number `s`. False decides nothing.
-fn in_range(ranges: List[Range], s: String) -> bool {
-    let raw = string.as_bytes(s)
-    let size = list.len(raw)
-    if size > 8 {
-        return long_in_range(ranges, s)
-    }
-    let minus = raw[0] == b'-'
-    let count = if minus {
-        size - 1
-    } else {
-        size
-    }
-    let mut digits = (word_of(raw, size) ^ 0x3030303030303030) & (U64_MAX >> ((8 - count) * 8))
-    let mut places = 0u64
-    // The bytes that are not digits.
-    let others = int.wrapping_add(digits, 0x7676767676767676) & 0x8080808080808080
-    if others != 0 {
-        places = int.widen(int.trailing_zeros(others) / 8)
-        let at = places * 8
-        if (others & (others - 1)) != 0 || (digits >> at) & 0xff != 0x1e {
-            return false
-        }
-        let fraction = (1u64 << at) - 1
-        digits = (digits & fraction) | ((digits >> 8) & ~fraction)
-    }
-    if places >= list.len(ranges) {
-        return false
-    }
-    let range = ranges[places]
-    let size: i64 = int.narrow(digits)
-    let value = if minus {
-        -size
-    } else {
-        size
-    }
-    range.first <= value && value <= range.last
-}
-
-fn long_in_range(ranges: List[Range], s: String) -> bool {
-    let Some(value) = to_short(s) else {
-        return false
-    }
-    if value.places >= list.len(ranges) || value.digits >= RANGE_DIGITS {
-        return false
-    }
-    let digits: i64 = int.narrow(value.digits)
-    let range = ranges[value.places]
-    if value.negative {
-        range.low <= -digits && -digits <= range.high
-    } else {
-        range.low <= digits && digits <= range.high
-    }
-}
-
-// The range of a numeric leaf at each number of decimal places, or none when a limit has no
-// short form.
-fn ranges(node: Node) -> List[Range] {
-    let mut out: List[Range] = list.new()
-    let types = if node.typed {
-        node.types
-    } else {
-        0xff
-    }
-    if types & (T_NUMBER | T_INTEGER) == 0 {
-        return take out
-    }
-    let ends = if types & T_NUMBER == 0 {
-        1
-    } else {
-        RANGE_PLACES + 1
-    }
-    for places in 0 .. ends {
-        let mut range = Range(low: int.I64_MIN, high: int.I64_MAX, first: 0, last: 0)
-        if let Some(limit) = node.minimum {
-            let Some((_, least)) = near(limit, places) else {
-                return list.new()
-            }
-            range.low = least
-        }
-        if let Some(limit) = node.above {
-            let Some((below, _)) = near(limit, places) else {
-                return list.new()
-            }
-            range.low = order.max(range.low, int.saturating_add(below, 1))
-        }
-        if let Some(limit) = node.maximum {
-            let Some((most, _)) = near(limit, places) else {
-                return list.new()
-            }
-            range.high = most
-        }
-        if let Some(limit) = node.below {
-            let Some((_, above)) = near(limit, places) else {
-                return list.new()
-            }
-            range.high = order.min(range.high, int.saturating_sub(above, 1))
-        }
-        range.first = packed(range.low)
-        range.last = packed(range.high)
-        list.push(mut out, range)
-    }
-    take out
-}
-
-// JS-7. Exact order of two decimals.
-fn compare(a: Decimal, b: Decimal) -> Order {
-    if a.negative != b.negative {
-        return if a.negative {
-            Less
-        } else {
-            Greater
-        }
-    }
-    let a_zero = list.len(a.digits) == 0
-    let b_zero = list.len(b.digits) == 0
-    let size: Order = if a_zero || b_zero {
-        if a_zero && b_zero {
-            Equal
-        } else if a_zero {
-            Less
-        } else {
-            Greater
-        }
-    } else if a.top != b.top {
-        if a.top < b.top {
-            Less
-        } else {
-            Greater
-        }
-    } else {
-        list.compare_bytes(a.digits, b.digits)
-    }
-    if a.negative {
-        std.order.reverse(size)
-    } else {
-        size
-    }
-}
-
-// JS-7. A limit as a count: `None` unless the decimal is a non-negative integer. A value
-// above 2^64 - 1 is read as 2^64 - 1.
-fn to_count(d: Decimal) -> Option[u64] {
-    if d.negative || d.scale < 0 {
-        return None
-    }
-    if d.top > 20 {
-        return Some(U64_MAX)
-    }
-    let mut total = match int.parse_decimal_span(d.digits, 0, list.len(d.digits), U64_MAX) {
-        Ok(n) => n,
-        Error(_) => return Some(U64_MAX),
-    }
-    for _ in 0i64 .. d.scale {
-        total = int.saturating_mul(total, 10)
-    }
-    Some(total)
-}
-
-fn push_index(mut path: String, i: u64) {
-    string.push(mut path, "/\(i)")
-}
-
-fn forward_path(mut reversed: String) -> String {
-    let raw = string.as_bytes(reversed)
-    let mut end = list.len(raw)
-    if end == 0 || list.find_byte(raw, 1, end, b'/') == None {
-        return replace(mut reversed, string.new())
-    }
-    let mut path = string.with_capacity(end)
-    while let Some(start) = list.rfind_byte(raw, 0, end, b'/') {
-        string.push(mut path, string.slice(reversed, start, end))
-        end = start
-    }
-    take path
-}
-
-// The members of an object of at most 64 whose values `scan` must look at, or None when two members
-// have the same name. A table of ordinals compares names only where their slots meet.
-fn unscanned(ms: IndexedSpan[std.json.Member]) -> Option[u64] {
-    let mut found = 0u64
-    let mut slots: Inline[u8, 128] = [0; 128]
-    let mut seen: u8 = 0
-    for m in ms {
-        let name = string.as_bytes(text.as_string(m.key))
-        let size = list.len(name)
-        let mut hash = size
-        if size != 0 {
-            hash = int.wrapping_mul(hash ^ word_of(name, size), 0x9e3779b97f4a7c15)
-        }
-        if size > 8 {
-            let last: u64 = list.word_le(name, size - 8)
-            hash = int.wrapping_mul(hash ^ last ^ (hash >> 32), 0x9e3779b97f4a7c15)
-        }
-        let mut at = hash >> 57
-        while slots[at] != 0 {
-            if let Some(other) = indexed.get(ms, int.widen(slots[at] - 1)) {
-                if other.key == m.key {
-                    return None
-                }
-            }
-            at = (at + 1) & 127
-        }
-        // No exponent in 11 bytes has ten digits.
-        let plain = match m.value {
-            Num(n) => string.byte_len(text.as_string(n)) < 12,
-            Null | False | True | Str(_) => true,
-            Arr(_) | Obj(_) => false,
-        }
-        if !plain {
-            found |= 1 << int.widen(seen)
-        }
-        seen += 1
-        slots[at] = seen
-    }
-    Some(found)
-}
-
-// JS-7. Finds the first value that cannot be judged and leaves its pointer tokens last first.
-// Each value costs one unit of `left`. No exponent in 11 bytes has ten digits.
-fn scan(x: std.json.Json, mut path: String, mut left: u64) -> Scan {
-    if left == 0 {
-        return Tired
-    }
-    left -= 1
-    match x {
-        Num(n) => if exponent_fits(text.as_string(n)) {
-            Clean
-        } else {
-            Flaw("the number's exponent has more than nine digits")
-        },
-        Arr(xs) => {
-            let mut i: u64 = 0
-            for v in xs {
-                let plain = match v {
-                    Num(n) => string.byte_len(text.as_string(n)) < 12,
-                    Null | False | True | Str(_) => true,
-                    Arr(_) | Obj(_) => false,
-                }
-                if plain && left != 0 {
-                    left -= 1
-                    i += 1
-                    continue
-                }
-                let inner = scan(v, mut path, mut left)
-                match take inner {
-                    Clean => {},
-                    Flaw(take why) => {
-                        push_index(mut path, i)
-                        return Flaw(take why)
-                    },
-                    Tired => return Tired,
-                }
-                i += 1
-            }
-            Clean
-        },
-        Obj(ms) => {
-            let size = seq.len(ms)
-            if size > 64 {
-                if std.json.has_duplicates(std.json.index(ms)) {
-                    return Flaw("the object has two members with the same name")
-                }
-                for m in ms {
-                    let inner = scan_member(m, mut path, mut left)
-                    let Clean = view inner else {
-                        return take inner
-                    }
-                }
-                return Clean
-            }
-            let Some(take found) = unscanned(ms) else {
-                return Flaw("the object has two members with the same name")
-            }
-            let mut rest = found
-            let mut done = 0u64
-            while rest != 0 {
-                let at: u64 = int.widen(int.trailing_zeros(rest))
-                rest &= rest - 1
-                // The plain members before this one.
-                if left < at - done {
-                    return Tired
-                }
-                left -= at - done
-                done = at + 1
-                if let Some(m) = indexed.get(ms, at) {
-                    let inner = scan_member(m, mut path, mut left)
-                    let Clean = view inner else {
-                        return take inner
-                    }
-                }
-            }
-            if left < size - done {
-                return Tired
-            }
-            left -= size - done
-            Clean
-        },
-        std.json.Null | std.json.False | std.json.True | std.json.Str(..) => Clean,
-    }
-}
-
-fn scan_member(m: std.json.Member, mut path: String, mut left: u64) -> Scan {
-    let inner = scan(m.value, mut path, mut left)
-    if let Flaw(_) = inner {
-        std.json_schema.pointer_token(mut path, text.as_string(m.key))
-    }
-    take inner
-}
-
-fn own_value(x: std.json.Json) -> Value {
-    match x {
-        Null => VNull,
-        False => VFalse,
-        True => VTrue,
-        Num(n) => VNum(number(text.as_string(n))),
-        Str(s) => VStr(string.from(text.as_string(s))),
-        Arr(xs) => {
-            let mut out: List[Value] = list.new()
-            for v in xs {
-                list.push(mut out, own_value(v))
-            }
-            VArr(take out)
-        },
-        Obj(ms) => {
-            let mut out: List[Pair] = list.new()
-            for m in ms {
-                list.push(
-                    mut out,
-                    Pair(key: string.from(text.as_string(m.key)), value: own_value(m.value)),
-                )
-            }
-            VObj(take out)
-        },
-    }
-}
-
-fn blank() -> Node {
-    Node(
-        kind: KIND_OBJECT,
-        bare: false,
-        leaf: false,
-        alias: false,
-        branched: false,
-        fork: false,
-        tag: None,
-        words: list.new(),
-        typed: false,
-        types: 0,
-        constant: None,
-        choices: None,
-        minimum: None,
-        maximum: None,
-        above: None,
-        below: None,
-        ranges: list.new(),
-        min_length: None,
-        max_length: None,
-        pattern: None,
-        format: None,
-        min_items: None,
-        max_items: None,
-        prefix: list.new(),
-        items: None,
-        required: list.new(),
-        needs: list.new(),
-        needed: 0,
-        has_properties: false,
-        names: list.new(),
-        places: map.new(),
-        marks: 0,
-        additional: None,
-        target: None,
-        all_of: list.new(),
-        any_of: list.new(),
-        one_of: list.new(),
-        any_split: None,
-        one_split: None,
-        negated: None,
-    )
-}
-
-fn bad(c: Compiler, reason: String) -> Invalid {
-    Invalid(path: string.from(c.path), reason: string.from(reason))
-}
-
-fn type_bit(name: String) -> u8 {
-    match name {
-        "null" => {
-            T_NULL
-        },
-        "boolean" => {
-            T_BOOLEAN
-        },
-        "object" => {
-            T_OBJECT
-        },
-        "array" => {
-            T_ARRAY
-        },
-        "number" => {
-            T_NUMBER
-        },
-        "string" => {
-            T_STRING
-        },
-        "integer" => {
-            T_INTEGER
-        },
-        _ => {
-            0
-        },
-    }
-}
-
-fn type_name(x: std.json.Json, c: Compiler) -> Result[u8, Invalid] {
-    let Str(name) = x else {
-        return Error(bad(c, "a type name must be a string"))
-    }
-    let bit = type_bit(text.as_string(name))
-    if bit == 0 {
-        return Error(bad(c, "`\(text.as_string(name))` is not a type name"))
-    }
-    Ok(bit)
-}
-
-fn limit(x: std.json.Json, c: Compiler) -> Result[Option[Number], Invalid] {
-    let Num(n) = x else {
-        return Error(bad(c, "the value must be a number"))
-    }
-    Ok(Some(number(text.as_string(n))))
-}
-
-fn count(x: std.json.Json, c: Compiler) -> Result[Option[u64], Invalid] {
-    if let Num(n) = x {
-        if let Some(total) = to_count(to_decimal(text.as_string(n))) {
-            return Ok(Some(total))
-        }
-    }
-    Error(bad(c, "the value must be a non-negative integer"))
-}
-
-// A non-empty array of schemas (JS-3).
-fn schemas(x: std.json.Json, mut c: Compiler, level: u64) -> Result[List[u64], Invalid] {
-    let Arr(xs) = x else {
-        return Error(bad(c, "the value must be an array of schemas"))
-    }
-    if seq.len(xs) == 0 {
-        return Error(bad(c, "the array must hold at least one schema"))
-    }
-    let mut out: List[u64] = list.new()
-    let mut i: u64 = 0
-    for v in xs {
-        let base = string.byte_len(c.path)
-        push_index(mut c.path, i)
-        list.push(mut out, build(v, mut c, level + 1)?)
-        string.truncate(mut c.path, base)
-        i += 1
-    }
-    Ok(take out)
-}
-
-// JS-5. The JSON Pointer a `$ref` names inside this document.
-fn pointer(reference: String, c: Compiler) -> Result[String, Invalid] {
-    if !string.starts_with(reference, "#") {
-        return Error(bad(
-            c,
-            "`$ref` names another document; only references that start with `#` are supported",
-        ))
-    }
-    let fragment = std.http1.Span(start: 1, end: string.byte_len(reference))
-    let mut out: Bytes = list.new()
-    if let Error(_) = std.uri.decode(reference, fragment, mut out) {
-        return Error(bad(c, "`$ref` has a malformed percent escape"))
-    }
-    match string.from_utf8(take out) {
-        Ok(take decoded) => Ok(take decoded),
-        Error(_) => Error(bad(c, "`$ref` has a percent escape that is not UTF-8")),
-    }
-}
-
-fn push_range(mut out: String, p: String, from: u64, to: u64) {
-    if to > from {
-        string.push(mut out, string.slice(p, from, to))
-    }
-}
-
-// ECMA-262 WhiteSpace and LineTerminator, the members of `\s` (JS-6a).
-fn ecma_space() -> String {
-    "\\t\\n\\x0B\\x0C\\r\\x20\\x{A0}\\x{1680}\\x{2000}-\\x{200A}\\x{2028}\\x{2029}\\x{202F}\\x{205F}\\x{3000}\\x{FEFF}"
-}
-
-// JS-6a. The regex package text of an ECMA-262 escape `\e` whose meaning differs, or "".
-fn ecma_escape(e: u8, class: bool) -> String {
-    if e == b'd' {
-        "[0-9]"
-    } else if e == b'D' {
-        "[^0-9]"
-    } else if e == b'w' {
-        "[0-9A-Za-z_]"
-    } else if e == b'W' {
-        "[^0-9A-Za-z_]"
-    } else if e == b's' {
-        "[\(ecma_space())]"
-    } else if e == b'S' {
-        "[^\(ecma_space())]"
-    } else if e == b'b' && class {
-        "\\x08"
-    } else if e == b'b' {
-        "(?-u:\\b)"
-    } else if e == b'B' && !class {
-        "(?-u:\\B)"
-    } else {
-        ""
-    }
-}
-
-// JS-6a. Rewrite constructs whose meaning differs between ECMA-262 and the regex package.
-fn translate(p: String) -> String {
-    let n = string.byte_len(p)
-    let mut out: String = string.new()
-    let mut class = false
-    let mut run: u64 = 0
-    let mut i: u64 = 0
-    while i < n {
-        let b = byte_at(p, i)
-        if b == b'\\' && i + 1 < n {
-            let e = byte_at(p, i + 1)
-            if e == b'c' && i + 2 < n && int.is_ascii_alpha(byte_at(p, i + 2)) {
-                push_range(mut out, p, run, i)
-                let (hi, lo) = std.hex.encode_byte(byte_at(p, i + 2) % 32, true)
-                string.push(mut out, "\\x")
-                string.push_char(mut out, option.unwrap(char.from_u32(int.widen(hi))))
-                string.push_char(mut out, option.unwrap(char.from_u32(int.widen(lo))))
-                i += 3
-                run = i
-                continue
-            }
-            let swap = ecma_escape(e, class)
-            if string.byte_len(swap) != 0 {
-                push_range(mut out, p, run, i)
-                string.push(mut out, swap)
-                i += 2
-                run = i
-                continue
-            }
-            i += 2
-            continue
-        }
-        if class {
-            if b == b']' {
-                class = false
-            } else if b == b'[' || b == b'&' || b == b'~' {
-                push_range(mut out, p, run, i)
-                string.push(mut out, "\\")
-                run = i
-            }
-            i += 1
-            continue
-        }
-        if b == b'[' {
-            let negated = i + 1 < n && byte_at(p, i + 1) == b'^'
-            let first = if negated {
-                i + 2
-            } else {
-                i + 1
-            }
-            if first < n && byte_at(p, first) == b']' {
-                // `[]` matches nothing and `[^]` matches every code point.
-                push_range(mut out, p, run, i)
-                string.push(
-                    mut out,
-                    if negated {
-                        "[\\x{0}-\\x{10FFFF}]"
-                    } else {
-                        "[^\\x{0}-\\x{10FFFF}]"
-                    },
-                )
-                i = first + 1
-                run = i
-                continue
-            }
-            class = true
-            i = first
-            continue
-        }
-        if b == b'.' {
-            push_range(mut out, p, run, i)
-            string.push(mut out, "[^\\n\\r\\x{2028}\\x{2029}]")
-            run = i + 1
-        }
-        i += 1
-    }
-    push_range(mut out, p, run, n)
-    take out
-}
-
-// JS-6a. Compiles a `pattern` once, or names why the regex package refuses it.
-fn pattern(source: String, c: Compiler) -> Result[Pattern, Invalid] {
-    let re = match regex.new(translate(source)) {
-        Ok(take re) => take re,
-        Error(
-            TooBig(most),
-        ) => return Error(bad(
-            c, "the pattern compiles larger than the regex size limit of \(most) bytes",
-        )),
-        Error(Syntax(e)) => {
-            let why = match e.kind {
-                UnsupportedLookAround => "look-around is not supported",
-                UnsupportedBackreference => "backreferences are not supported",
-                UnicodePropertyNotFound => "the Unicode property is not supported",
-                UnicodePropertyValueNotFound => "the Unicode property is not supported",
-                regex.CaptureLimitExceeded
-                    | regex.ClassEscapeInvalid
-                    | regex.ClassNameInvalid
-                    | regex.ClassRangeInvalid
-                    | regex.ClassRangeLiteral
-                    | regex.ClassUnclosed
-                    | regex.DecimalEmpty
-                    | regex.DecimalInvalid
-                    | regex.EscapeHexEmpty
-                    | regex.EscapeHexInvalid
-                    | regex.EscapeHexInvalidDigit
-                    | regex.EscapeUnexpectedEof
-                    | regex.EscapeUnrecognized
-                    | regex.FlagDanglingNegation
-                    | regex.FlagDuplicate
-                    | regex.FlagRepeatedNegation
-                    | regex.FlagUnexpectedEof
-                    | regex.FlagUnrecognized
-                    | regex.GroupNameDuplicate
-                    | regex.GroupNameEmpty
-                    | regex.GroupNameInvalid
-                    | regex.GroupNameUnexpectedEof
-                    | regex.GroupUnclosed
-                    | regex.GroupUnopened
-                    | regex.NestLimitExceeded
-                    | regex.RepetitionCountInvalid
-                    | regex.RepetitionCountDecimalEmpty
-                    | regex.RepetitionCountUnclosed
-                    | regex.RepetitionMissing
-                    | regex.SpecialWordBoundaryUnclosed
-                    | regex.SpecialWordBoundaryUnrecognized
-                    | regex.SpecialWordOrRepetitionUnexpectedEof
-                    | regex.UnicodeClassInvalid
-                    | regex.UnicodeNotAllowed
-                    | regex.UnsupportedCollation
-                    | regex.InvalidUtf8 => "the pattern is not valid regex syntax",
-            }
-            return Error(bad(c, "`pattern`: \(why)"))
-        },
-    }
-    let cost = regex.size(re) / PROGRAM_UNIT + 1
-    let table = regex.dense(re, TABLE_LIMIT)
-    Ok(Pattern(re: take re, table: take table, source: string.from(source), cost))
-}
-
-// JS-3, JS-4. Compiles one member of a schema object into `node`.
-fn keyword(
-    k: String,
-    v: std.json.Json,
-    mut node: Node,
-    mut c: Compiler,
-    here: u64,
-    level: u64,
-) -> Result[(), Invalid] {
-    match k {
-        "type" => {
-            node.typed = true
-            if let Arr(names) = v {
-                for name in names {
-                    let bit = type_name(name, c)?
-                    if node.types & bit != 0 {
-                        return Error(bad(c, "the type names must differ"))
-                    }
-                    node.types |= bit
-                }
-                if node.types == 0 {
-                    return Error(bad(c, "the type list must not be empty"))
-                }
-            } else {
-                node.types = type_name(v, c)?
-            }
-        },
-        "const" => {
-            node.constant = Some(own_value(v))
-        },
-        "enum" => {
-            let Arr(xs) = v else {
-                return Error(bad(c, "the value must be an array"))
-            }
-            let mut out: List[Value] = list.new()
-            for x in xs {
-                list.push(mut out, own_value(x))
-            }
-            node.choices = Some(take out)
-        },
-        "minimum" => {
-            node.minimum = limit(v, c)?
-        },
-        "maximum" => {
-            node.maximum = limit(v, c)?
-        },
-        "exclusiveMinimum" => {
-            node.above = limit(v, c)?
-        },
-        "exclusiveMaximum" => {
-            node.below = limit(v, c)?
-        },
-        "minLength" => {
-            node.min_length = count(v, c)?
-        },
-        "maxLength" => {
-            node.max_length = count(v, c)?
-        },
-        "minItems" => {
-            node.min_items = count(v, c)?
-        },
-        "maxItems" => {
-            node.max_items = count(v, c)?
-        },
-        "pattern" => {
-            let Str(source) = v else {
-                return Error(bad(c, "the value must be a string"))
-            }
-            let compiled = pattern(text.as_string(source), c)?
-            node.pattern = Some(list.len(c.patterns))
-            list.push(mut c.patterns, take compiled)
-        },
-        "format" => {
-            let Str(name) = v else {
-                return Error(bad(c, "the value must be a string"))
-            }
-            node.format = Some(string.from(text.as_string(name)))
-        },
-        "prefixItems" => {
-            node.prefix = schemas(v, mut c, level)?
-        },
-        "allOf" => {
-            node.all_of = schemas(v, mut c, level)?
-        },
-        "anyOf" => {
-            node.any_of = schemas(v, mut c, level)?
-        },
-        "oneOf" => {
-            node.one_of = schemas(v, mut c, level)?
-        },
-        "items" => {
-            node.items = Some(build(v, mut c, level + 1)?)
-        },
-        "additionalProperties" => {
-            node.additional = Some(build(v, mut c, level + 1)?)
-        },
-        "not" => {
-            node.negated = Some(build(v, mut c, level + 1)?)
-        },
-        "required" => {
-            let Arr(names) = v else {
-                return Error(bad(c, "the value must be an array of strings"))
-            }
-            let mut listed: Map[String, bool] = map.new()
-            for name in names {
-                let Str(text_name) = name else {
-                    return Error(bad(c, "the value must be an array of strings"))
-                }
-                let word = text.as_string(text_name)
-                if option.is_some(map.get(listed, word)) {
-                    return Error(bad(c, "the required name `\(word)` is repeated"))
-                }
-                map.insert(mut listed, string.from(word), true)
-                list.push(mut node.required, string.from(word))
-            }
-        },
-        "properties" | "$defs" | "definitions" => {
-            let Obj(ms) = v else {
-                return Error(bad(c, "the value must be an object whose values are schemas"))
-            }
-            for m in ms {
-                let base = string.byte_len(c.path)
-                std.json_schema.pointer_token(mut c.path, text.as_string(m.key))
-                let child = build(m.value, mut c, level + 1)?
-                string.truncate(mut c.path, base)
-                if k == "properties" {
-                    let name = text.as_string(m.key)
-                    map.insert(mut node.places, string.from(name), list.len(node.names))
-                    list.push(
-                        mut node.names,
-                        Name(text: string.from(name), key: key_of(name), child: Some(child)),
-                    )
-                }
-            }
-            if k == "properties" {
-                node.has_properties = true
-            }
-        },
-        "$ref" => {
-            let Str(reference) = v else {
-                return Error(bad(c, "the value must be a string"))
-            }
-            let target = pointer(text.as_string(reference), c)?
-            list.push(
-                mut c.pending,
-                Pending(node: here, target: take target, path: string.from(c.path)),
-            )
-        },
-        "$schema" => {
-            if level != 1 {
-                return Error(bad(c, "`$schema` is supported at the root only"))
-            }
-            let Str(dialect) = v else {
-                return Error(bad(c, "the value must be a string"))
-            }
-            if text.as_string(dialect) != "https://json-schema.org/draft/2020-12/schema" {
-                return Error(bad(
-                    c,
-                    "only the dialect https://json-schema.org/draft/2020-12/schema is supported",
-                ))
-            }
-        },
-        "$id" => {
-            if level != 1 {
-                return Error(bad(c, "`$id` is supported at the root only"))
-            }
-            let Str(id) = v else {
-                return Error(bad(c, "the value must be a string"))
-            }
-            if let Some(_) = std.string.find(text.as_string(id), 0, "#") {
-                return Error(bad(c, "`$id` must not have a fragment"))
-            }
-        },
-        "title"
-            | "description"
-            | "$comment"
-            | "default"
-            | "examples"
-            | "deprecated"
-            | "readOnly"
-            | "writeOnly"
-            | "contentEncoding"
-            | "contentMediaType"
-            | "contentSchema" => (),
-        _ => return Error(bad(c, "the keyword `\(k)` is not supported")),
-    }
-    Ok(())
-}
-
-// Compiles the subschema at `c.path` and returns its index.
-fn build(x: std.json.Json, mut c: Compiler, level: u64) -> Result[u64, Invalid] {
-    if level > c.depth {
-        return Error(bad(c, "the schema nests deeper than the depth bound of \(c.depth)"))
-    }
-    let here = list.len(c.nodes)
-    list.push(mut c.nodes, blank())
-    map.insert(mut c.places, string.from(c.path), here)
-    let mut node = blank()
-    match x {
-        True => {
-            node.kind = KIND_TRUE
-        },
-        False => {
-            node.kind = KIND_FALSE
-        },
-        Obj(ms) => {
-            node.alias = seq.len(ms) == 1 && option.is_some(std.json.field(x, "$ref"))
-            node
-                .branched = seq.len(ms) == 1
-                && (
-                    option.is_some(std.json.field(x, "anyOf"))
-                        || option.is_some(std.json.field(x, "oneOf"))
-                )
-            for m in ms {
-                let base = string.byte_len(c.path)
-                std.json_schema.pointer_token(mut c.path, text.as_string(m.key))
-                keyword(text.as_string(m.key), m.value, mut node, mut c, here, level)?
-                string.truncate(mut c.path, base)
-            }
-        },
-        std.json.Null
-            | std.json.Num(..)
-            | std.json.Str(..)
-            | std.json.Arr(..) => return Error(bad(c, "a schema must be an object or a boolean")),
-    }
-    for name in node.required {
-        let next = list.len(node.names)
-        let place = option.unwrap_or(option.copied(map.get(node.places, name)), next)
-        if place == next {
-            map.insert(mut node.places, string.from(name), next)
-            list.push(mut node.names, Name(text: string.from(name), key: key_of(name), child: None))
-        }
-        if place < 64 {
-            node.needed |= 1 << place
-        }
-        list.push(mut node.needs, place)
-    }
-    for name in node.names {
-        node.marks |= mark(name.text)
-    }
-    let branches = list.len(node.all_of) + list.len(node.any_of) + list.len(node.one_of)
-    node
-        .bare = node.kind == KIND_OBJECT
-        && option.is_none(node.constant)
-        && option.is_none(node.choices)
-        && branches == 0
-        && node.negated == None
-    node.leaf = node.bare && node.pattern == None && option.is_none(node.format)
-    if node.leaf {
-        node.ranges = ranges(node)
-    }
-    if let Obj(ms) = x {
-        let typed = option.is_some(std.json.field(x, "type"))
-        if seq.len(ms) == 1 || seq.len(ms) == 2 && typed && node.types & T_STRING != 0 {
-            node.words = words(node)
-        }
-    }
-    let _ = list.set(mut c.nodes, here, take node)
-    Ok(here)
-}
-
-// The place of `name` in a split, or U64_MAX when the split does not take it.
-fn intern(mut split: Split, name: String) -> u64 {
-    if string.byte_len(name) > 64 {
-        return U64_MAX
-    }
-    let next = list.len(split.names)
-    let place = option.unwrap_or(option.copied(map.get(split.places, name)), next)
-    if place < next {
-        return place
-    }
-    if next == 64 {
-        return U64_MAX
-    }
-    map.insert(mut split.places, string.from(name), next)
-    list.push(mut split.names, string.from(name))
-    split.marks |= mark(name)
-    next
-}
-
-// The guard of the subschema `at`, or None when its member names cannot refuse an object before
-// another keyword does.
-fn guard(nodes: List[Node], at: u64, mut split: Split) -> Option[Guard] {
-    let mut here = at
-    let mut steps = 1u64
-    while nodes[here].alias {
-        let Some(target) = nodes[here].target else {
-            return None
-        }
-        if steps == MAX_DEPTH {
-            return None
-        }
-        here = target
-        steps += 1
-    }
-    let node = view nodes[here]
-    if node.kind != KIND_OBJECT
-        || node.typed && node.types & T_OBJECT == 0
-        || option.is_some(node.constant)
-        || option.is_some(node.choices)
-        || list.is_empty(node.required)
-        || list.len(node.required) > 64
-        || list.len(node.names) > 64 {
-        return None
-    }
-    let mut out = Guard(steps, needs: list.new(), needed: 0, tags: list.new())
-    for name in node.required {
-        let place = intern(mut split, name)
-        if place == U64_MAX {
-            return None
-        }
-        list.push(mut out.needs, place)
-        out.needed |= 1 << place
-    }
-    for name in node.names {
-        let Some(child) = name.child else {
-            continue
-        }
-        let tag = view nodes[child]
-        if tag.typed && tag.types & T_STRING == 0 {
-            continue
-        }
-        if let Some(VStr(_)) = tag.constant {
-            let place = intern(mut split, name.text)
-            if place != U64_MAX {
-                list.push(mut out.tags, (place, child))
-            }
-        }
-    }
-    Some(take out)
-}
-
-fn split(nodes: List[Node], branches: List[u64]) -> Option[Split] {
-    if list.len(branches) < 2 {
-        return None
-    }
-    let mut out = Split(names: list.new(), places: map.new(), marks: 0, guards: list.new())
-    for at in branches {
-        let found = guard(nodes, at, mut out)
-        list.push(mut out.guards, take found)
-    }
-    Some(take out)
-}
-
-/// JS-1. Checks a whole schema document once and compiles it. The result is `Invalid` for
-/// every document JS-3 to JS-5 do not fully support.
-pub fn compile(schema: std.json.Json, bounds: Bounds) -> Result[Schema, Invalid] {
-    let depth = if bounds.depth > MAX_DEPTH {
-        MAX_DEPTH
-    } else {
-        bounds.depth
-    }
-    let mut c = Compiler(
-        nodes: list.new(),
-        patterns: list.new(),
-        places: map.new(),
-        pending: list.new(),
+fn running(work: u64) -> Run {
+    Run(
         path: string.new(),
-        depth,
+        left: work,
+        quiet: 0,
+        reason: string.new(),
+        met: 0,
+        scratch: list.new(),
+        track: false,
+        layer: 0,
+        marks: list.new(),
     )
-    let mut unlimited: u64 = U64_MAX
-    let found = scan(schema, mut c.path, mut unlimited)
-    match take found {
-        Flaw(take why) => return Error(Invalid(path: forward_path(mut c.path), reason: take why)),
-        Clean | Tired => {},
-    }
-    let _ = build(schema, mut c, 1)?
-    let mut i: u64 = 0
-    while i < list.len(c.pending) {
-        let Some(target) = option.copied(map.get(c.places, c.pending[i].target)) else {
-            return Error(Invalid(
-                path: string.from(c.pending[i].path),
-                reason: "`$ref` does not name a subschema of this document",
-            ))
-        }
-        let at = c.pending[i].node
-        c.nodes[at].target = Some(target)
-        c.nodes[at].bare = false
-        c.nodes[at].leaf = false
-        i += 1
-    }
-    i = 0
-    while i < list.len(c.nodes) {
-        let any = split(c.nodes, c.nodes[i].any_of)
-        let one = split(c.nodes, c.nodes[i].one_of)
-        c.nodes[i].any_split = take any
-        c.nodes[i].one_split = take one
-        if c.nodes[i].branched {
-            let tag = if let Some(names) = c.nodes[i].any_split {
-                shared_tag(c.nodes, names)
-            } else if let Some(names) = c.nodes[i].one_split {
-                shared_tag(c.nodes, names)
-            } else {
-                None
-            }
-            c.nodes[i].fork = option.is_some(tag)
-            c.nodes[i].tag = take tag
-        }
-        i += 1
-    }
-    let mut quick = true
-    let mut formats = false
-    for node in c.nodes {
-        quick = quick && list.len(node.names) <= 64
-        formats = formats || option.is_some(node.format)
-    }
-    Ok(Schema(
-        nodes: replace(mut c.nodes, list.new()),
-        patterns: replace(mut c.patterns, list.new()),
-        quick,
-        formats,
-        depth,
-        work: bounds.work,
-    ))
-}
-
-fn spend(mut run: Run, units: u64) -> Result[(), Stop] {
-    if run.left < units {
-        run.left = 0
-        return Error(Spent(Work))
-    }
-    run.left -= units
-    Ok(())
-}
-
-// Records the first violation at the current path, unless a branch is being tried.
-fn fails(mut run: Run, reason: scoped fn() -> String) -> Result[(), Stop] {
-    if run.quiet == 0 {
-        run.reason = reason()
-    }
-    Error(Failed)
-}
-
-// JS-7. Whether a compiled `const` or `enum` value equals an instance value.
-fn equal(v: Value, x: std.json.Json, mut run: Run) -> Result[bool, Stop] {
-    spend(mut run, 1)?
-    match (view v, view x) {
-        (VNull, Null) => Ok(true),
-        (VFalse, False) => Ok(true),
-        (VTrue, True) => Ok(true),
-        (VNum(d), Num(n)) => {
-            let spelling = text.as_string(n)
-            Ok(order_of(spelling, to_short(spelling), d) == Equal)
-        },
-        (VStr(a), Str(b)) => {
-            spend(mut run, string.byte_len(a) / STRING_UNIT)?
-            Ok(a == text.as_string(b))
-        },
-        (VArr(vs), Arr(xs)) => {
-            if list.len(vs) != seq.len(xs) {
-                return Ok(false)
-            }
-            let mut i: u64 = 0
-            for item in xs {
-                if !equal(vs[i], item, mut run)? {
-                    return Ok(false)
-                }
-                i += 1
-            }
-            Ok(true)
-        },
-        (VObj(ps), Obj(ms)) => {
-            if list.len(ps) != seq.len(ms) {
-                return Ok(false)
-            }
-            spend(mut run, seq.len(ms))?
-            let lookup = std.json.index(ms)
-            for p in ps {
-                let Some(member) = std.json.get(lookup, p.key) else {
-                    return Ok(false)
-                }
-                if !equal(p.value, member, mut run)? {
-                    return Ok(false)
-                }
-            }
-            Ok(true)
-        },
-        _ => Ok(false),
-    }
-}
-
-// JS-7. A spelling without a fraction or an exponent is an integer; another one is read.
-fn is_integer(s: String) -> bool {
-    for byte in string.as_bytes(s) {
-        if byte == b'.' || byte == b'e' || byte == b'E' {
-            return to_decimal(s).scale >= 0
-        }
-    }
-    true
-}
-
-fn has_type(mask: u8, x: std.json.Json) -> bool {
-    match x {
-        Null => mask & T_NULL != 0,
-        False => mask & T_BOOLEAN != 0,
-        True => mask & T_BOOLEAN != 0,
-        Obj(_) => mask & T_OBJECT != 0,
-        Arr(_) => mask & T_ARRAY != 0,
-        Str(_) => mask & T_STRING != 0,
-        Num(n) => mask & T_NUMBER != 0 || mask & T_INTEGER != 0 && is_integer(text.as_string(n)),
-    }
-}
-
-fn type_word(mut out: String, mask: u8, bit: u8, word: String) {
-    if mask & bit != 0 {
-        if !std.string.ends_with(out, " ") {
-            string.push(mut out, " or ")
-        }
-        string.push(mut out, word)
-    }
-}
-
-fn type_reason(mask: u8) -> String {
-    if mask == 0 {
-        return "the schema allows no type"
-    }
-    let mut out: String = string.from("the value is not of type ")
-    type_word(mut out, mask, T_NULL, "null")
-    type_word(mut out, mask, T_BOOLEAN, "boolean")
-    type_word(mut out, mask, T_OBJECT, "object")
-    type_word(mut out, mask, T_ARRAY, "array")
-    type_word(mut out, mask, T_NUMBER, "number")
-    type_word(mut out, mask, T_STRING, "string")
-    type_word(mut out, mask, T_INTEGER, "integer")
-    out
-}
-
-// The first branch from `from` on that does not refuse the object by its names or its tag. Each
-// refusal costs what applying the branch would have. The branch returned may still refuse it.
-fn next_open(
-    s: Schema,
-    group: Option[Split],
-    from: u64,
-    x: std.json.Json,
-    mut shown: Shown,
-    mut run: Run,
-    level: u64,
-) -> u64 {
-    let (Some(names), Obj(ms)) = (view group, view x) else {
-        return from
-    }
-    let size = seq.len(ms)
-    if !shown.ready {
-        if run.left < size {
-            return from
-        }
-        show(names, ms, mut shown)
-    }
-    let mut i = from
-    while i < list.len(names.guards) {
-        let Some(g) = names.guards[i] else {
-            return i
-        }
-        let mut cost = g.steps + size
-        if level + g.steps > s.depth {
-            return i
-        }
-        let missing = g.needed & ~shown.seen
-        if missing != 0 {
-            for place in g.needs {
-                cost += 1
-                if (missing >> place) & 1 != 0 {
-                    break
-                }
-            }
-        } else {
-            cost += list.len(g.needs)
-            let mut refused = false
-            for (place, tag) in g.tags {
-                if place == shown.first {
-                    let (
-                        Some(VStr(wanted)),
-                        Some(m),
-                    ) = (view s.nodes[tag].constant, indexed.get(ms, 0)) else {
-                        return i
-                    }
-                    // The member, the application of its subschema and the comparison.
-                    cost += 3 + string.byte_len(wanted) / STRING_UNIT
-                    refused = if let Str(t) = m.value {
-                        wanted != text.as_string(t)
-                    } else {
-                        false
-                    }
-                    break
-                }
-            }
-            if !refused {
-                return i
-            }
-        }
-        if run.left < cost {
-            return i
-        }
-        run.left -= cost
-        i += 1
-    }
-    i
-}
-
-fn show(names: Split, ms: IndexedSpan[std.json.Member], mut shown: Shown) {
-    shown.ready = true
-    let mut next = 0u64
-    let mut first = true
-    for m in ms {
-        let name = text.as_string(m.key)
-        let place = if next < list.len(names.names) && names.names[next] == name {
-            next
-        } else if names.marks & mark(name) == 0 {
-            U64_MAX
-        } else {
-            option.unwrap_or(option.copied(map.get(names.places, name)), U64_MAX)
-        }
-        if place != U64_MAX {
-            shown.seen |= 1 << place
-            next = place + 1
-        }
-        if first {
-            shown.first = place
-            first = false
-        }
-    }
-}
-
-// Tries a branch of `anyOf`, `oneOf` or `not`. A bound still ends the whole check (JS-2).
-fn accepts(
-    s: Schema,
-    at: u64,
-    x: std.json.Json,
-    format: Option[scoped fn(String, String) -> bool],
-    mut run: Run,
-    level: u64,
-) -> Result[bool, Stop] {
-    run.quiet += 1
-    let got = apply(s, at, x, format, mut run, level)
-    run.quiet -= 1
-    match got {
-        Ok(_) => Ok(true),
-        Error(Failed) => Ok(false),
-        Error(Spent(which)) => Error(Spent(which)),
-    }
-}
-
-// Whether a leaf accepts a scalar for one unit. False decides nothing: `apply` then judges the
-// value and words the violation.
-fn passes(node: Node, x: std.json.Json) -> bool {
-    if !node.leaf {
-        return false
-    }
-    let types = if node.typed {
-        node.types
-    } else {
-        0xff
-    }
-    match x {
-        Num(n) => in_range(node.ranges, text.as_string(n)),
-        Str(t) => {
-            let size = string.byte_len(text.as_string(t))
-            types & T_STRING != 0
-                && size < STRING_UNIT
-                && option.unwrap_or(node.min_length, 0) <= int.div_ceil(size, 4)
-                && option.unwrap_or(node.max_length, U64_MAX) >= size
-        },
-        Null => types & T_NULL != 0,
-        False | True => types & T_BOOLEAN != 0,
-        Arr(_) | Obj(_) => false,
-    }
-}
-
-fn numbers(node: Node, spelling: String, mut run: Run) -> Result[(), Stop] {
-    if option.is_none(node.minimum)
-        && option.is_none(node.maximum)
-        && option.is_none(node.above)
-        && option.is_none(node.below) {
-        return Ok(())
-    }
-    let short = to_short(spelling)
-    if let Some(low) = node.minimum {
-        if order_of(spelling, short, low) == Less {
-            return fails(
-                mut run,
-                scoped fn() -> String {
-                    "the number is below the minimum \(low.spelling)"
-                },
-            )
-        }
-    }
-    if let Some(high) = node.maximum {
-        if order_of(spelling, short, high) == Greater {
-            return fails(
-                mut run,
-                scoped fn() -> String {
-                    "the number is above the maximum \(high.spelling)"
-                },
-            )
-        }
-    }
-    if let Some(floor) = node.above {
-        if order_of(spelling, short, floor) != Greater {
-            return fails(
-                mut run,
-                scoped fn() -> String {
-                    "the number is not above the exclusive minimum \(floor.spelling)"
-                },
-            )
-        }
-    }
-    if let Some(ceiling) = node.below {
-        if order_of(spelling, short, ceiling) != Less {
-            return fails(
-                mut run,
-                scoped fn() -> String {
-                    "the number is not below the exclusive maximum \(ceiling.spelling)"
-                },
-            )
-        }
-    }
-    Ok(())
-}
-
-// The least scratch holds few of a pattern's states. On a string this long, building them again
-// and again can cost 20 times the scratch that keeps them.
-const LONG_STRING: u64 = 512
-
-// JS-6a. Whether pattern `at` matches in `s`. The least scratch is the cheapest for one short
-// string; a second one pays for scratch that keeps the pattern's states between strings.
-fn searches(mut run: Run, p: Pattern, at: u64, s: String) -> bool {
-    if let Some(table) = p.table {
-        return regex.dense_is_match(table, s)
-    }
-    let re = view p.re
-    let bit = 1u64 << order.min(at, 63)
-    let first = run.met & bit == 0
-    run.met |= bit
-    if first && string.byte_len(s) < LONG_STRING {
-        let mut once = regex.cache_with_budget(re, 0)
-        return regex.is_match(re, mut once, s, 0)
-    }
-    while list.len(run.scratch) <= at {
-        list.push(mut run.scratch, None)
-    }
-    if let Some(mut kept) = run.scratch[at] {
-        return regex.is_match(re, mut kept, s, 0)
-    }
-    let mut fresh = regex.cache(re)
-    let found = regex.is_match(re, mut fresh, s, 0)
-    run.scratch[at] = Some(take fresh)
-    found
-}
-
-fn strings(
-    schema: Schema,
-    node: Node,
-    s: String,
-    format: Option[scoped fn(String, String) -> bool],
-    mut run: Run,
-) -> Result[(), Stop] {
-    if node.min_length != None || node.max_length != None {
-        spend(mut run, string.byte_len(s) / STRING_UNIT)?
-        // A code point takes one to four bytes, which often settles both limits.
-        let size = string.byte_len(s)
-        let least_fits = option.unwrap_or(node.min_length, 0) <= int.div_ceil(size, 4)
-        if least_fits && option.unwrap_or(node.max_length, U64_MAX) >= size {
-            return shapes(schema, node, s, format, mut run)
-        }
-        let points = string.scalar_count(s)
-        if let Some(least) = node.min_length {
-            if points < least {
-                return fails(
-                    mut run,
-                    scoped fn() -> String {
-                        "the string has \(points) code points; minLength is \(least)"
-                    },
-                )
-            }
-        }
-        if let Some(most) = node.max_length {
-            if points > most {
-                return fails(
-                    mut run,
-                    scoped fn() -> String {
-                        "the string has \(points) code points; maxLength is \(most)"
-                    },
-                )
-            }
-        }
-    }
-    shapes(schema, node, s, format, mut run)
-}
-
-// Applies `pattern` and `format`.
-fn shapes(
-    schema: Schema,
-    node: Node,
-    s: String,
-    format: Option[scoped fn(String, String) -> bool],
-    mut run: Run,
-) -> Result[(), Stop] {
-    if let Some(at) = node.pattern {
-        let p = schema.patterns[at]
-        let blocks = string.byte_len(s) / STRING_UNIT + 1
-        let units = if blocks > U64_MAX / p.cost {
-            U64_MAX
-        } else {
-            blocks * p.cost
-        }
-        spend(mut run, units)?
-        if !searches(mut run, p, at, s) {
-            return fails(
-                mut run,
-                scoped fn() -> String {
-                    "the string does not match the pattern `\(p.source)`"
-                },
-            )
-        }
-    }
-    if let Some(name) = node.format {
-        if let Some(valid) = format {
-            if !valid(name, s) {
-                return fails(
-                    mut run,
-                    scoped fn() -> String {
-                        "the string is not a valid `\(name)`"
-                    },
-                )
-            }
-        }
-    }
-    Ok(())
-}
-
-// How many items a leaf accepts before the first one it leaves to `apply`.
-fn passing(node: Node, xs: IndexedSpan[std.json.Json]) -> u64 {
-    let mut count = 0u64
-    for item in xs {
-        let good = if let Num(n) = item {
-            in_range(node.ranges, text.as_string(n))
-        } else {
-            passes(node, item)
-        }
-        if !good {
-            break
-        }
-        count += 1
-    }
-    count
-}
-
-fn arrays(
-    s: Schema,
-    node: Node,
-    xs: IndexedSpan[std.json.Json],
-    format: Option[scoped fn(String, String) -> bool],
-    mut run: Run,
-    level: u64,
-) -> Result[(), Stop] {
-    let size = seq.len(xs)
-    if let Some(least) = node.min_items {
-        if size < least {
-            return fails(
-                mut run,
-                scoped fn() -> String {
-                    "the array has \(size) items; minItems is \(least)"
-                },
-            )
-        }
-    }
-    if let Some(most) = node.max_items {
-        if size > most {
-            return fails(
-                mut run,
-                scoped fn() -> String {
-                    "the array has \(size) items; maxItems is \(most)"
-                },
-            )
-        }
-    }
-    let covered = list.len(node.prefix)
-    if covered == 0 && node.items == None {
-        return Ok(())
-    }
-    let mut done = 0u64
-    if let Some(at) = node.items {
-        if covered == 0 && level < s.depth && run.left >= size && s.nodes[at].leaf {
-            done = passing(s.nodes[at], xs)
-            run.left -= done
-            if done == size {
-                return Ok(())
-            }
-        }
-    }
-    let mut i: u64 = 0
-    for item in xs {
-        if i < done {
-            i += 1
-            continue
-        }
-        let rule: Option[u64] = if i < covered {
-            Some(node.prefix[i])
-        } else {
-            node.items
-        }
-        let Some(at) = rule else {
-            return Ok(())
-        }
-        if level < s.depth && run.left != 0 && passes(s.nodes[at], item) {
-            run.left -= 1
-            i += 1
-            continue
-        }
-        if let Error(stop) = apply(s, at, item, format, mut run, level + 1) {
-            if let (0, Failed) = (run.quiet, view stop) {
-                push_index(mut run.path, i)
-            }
-            return Error(stop)
-        }
-        i += 1
-    }
-    Ok(())
-}
-
-// One bit chosen by a name's length and first byte.
-fn mark(name: String) -> u64 {
-    let raw = string.as_bytes(name)
-    let size = list.len(raw)
-    if size == 0 {
-        return 1
-    }
-    1 << ((size * 7 + int.widen(raw[0])) & 63)
-}
-
-// The place of a member name in `node.names`, or U64_MAX. Members often come in the order of
-// the schema, so `next` is tried first.
-fn place_of(node: Node, name: String, next: u64) -> u64 {
-    if next < list.len(node.names) && node.names[next].text == name {
-        return next
-    }
-    if node.marks & mark(name) == 0 {
-        return U64_MAX
-    }
-    option.unwrap_or(option.copied(map.get(node.places, name)), U64_MAX)
-}
-
-// Pays for each required name up to the first one missing. `seen` holds the places below 64.
-fn required(node: Node, x: std.json.Json, seen: u64, mut run: Run) -> Result[(), Stop] {
-    let Obj(ms) = x else {
-        return Ok(())
-    }
-    let members = if list.len(node.names) > 64 {
-        Some(std.json.index(ms))
-    } else {
-        None
-    }
-    let mut i = 0u64
-    for place in node.needs {
-        if i == run.left {
-            break
-        }
-        let name = view node.required[i]
-        let found = match members {
-            Some(sorted) if place >= 64 => option.is_some(std.json.get(sorted, name)),
-            None | Some(..) => (seen >> place) & 1 != 0,
-        }
-        if !found {
-            spend(mut run, i + 1)?
-            return fails(
-                mut run,
-                scoped fn() -> String {
-                    "the required member `\(name)` is missing"
-                },
-            )
-        }
-        i += 1
-    }
-    spend(mut run, list.len(node.needs))
-}
-
-fn objects(
-    s: Schema,
-    node: Node,
-    x: std.json.Json,
-    format: Option[scoped fn(String, String) -> bool],
-    mut run: Run,
-    level: u64,
-) -> Result[(), Stop] {
-    let Obj(ms) = x else {
-        return Ok(())
-    }
-    if list.is_empty(node.required) && !node.has_properties && node.additional == None {
-        return Ok(())
-    }
-    let size = seq.len(ms)
-    // Whether leaves can be judged on the way: enough is left for every charge below.
-    let early = size <= 64 && level < s.depth && run.left >= size * 3 + list.len(node.required)
-    // The place of each member's name plus one, or 0 when it is not known.
-    let mut known: Inline[u8, 64] = [0; 64]
-    // The members that are judged, and those of them that a leaf accepted.
-    let mut judged = 0u64
-    let mut leaves = 0u64
-    let mut seen = 0u64
-    let mut next = 0u64
-    let mut i = 0u64
-    for m in ms {
-        let place = place_of(node, text.as_string(m.key), next)
-        let mut rule = node.additional
-        if place != U64_MAX {
-            next = place + 1
-            if place < 64 {
-                seen |= 1 << place
-                if i < 64 {
-                    known[i] = int.narrow(next)
-                }
-            }
-            if let Some(child) = node.names[place].child {
-                rule = Some(child)
-            }
-        }
-        if early {
-            if let Some(at) = rule {
-                if passes(s.nodes[at], m.value) {
-                    judged |= 1 << i
-                    leaves |= 1 << i
-                }
-            } else {
-                judged |= 1 << i
-            }
-        }
-        i += 1
-    }
-    if !list.is_empty(node.required) {
-        spend(mut run, size)?
-        if node.needed & seen != node.needed || list.len(node.names) > 64 {
-            required(node, x, seen, mut run)?
-        } else {
-            spend(mut run, list.len(node.required))?
-        }
-    }
-    if !node.has_properties && node.additional == None {
-        return Ok(())
-    }
-    if early {
-        if int.widen(int.count_ones(judged)) == size {
-            run.left -= size + int.widen(int.count_ones(leaves))
-            return Ok(())
-        }
-    }
-    next = 0
-    i = 0
-    for m in ms {
-        if early && (judged >> i) & 1 != 0 {
-            spend(mut run, 1 + ((leaves >> i) & 1))?
-            i += 1
-            continue
-        }
-        spend(mut run, 1)?
-        let place = if i < 64 && known[i] != 0 {
-            int.widen(known[i]) - 1
-        } else {
-            place_of(node, text.as_string(m.key), next)
-        }
-        i += 1
-        let mut rule = node.additional
-        if place != U64_MAX {
-            next = place + 1
-            if let Some(child) = node.names[place].child {
-                rule = Some(child)
-            }
-        }
-        if let Some(at) = rule {
-            if !early && level < s.depth && run.left != 0 && passes(s.nodes[at], m.value) {
-                run.left -= 1
-                continue
-            }
-            if let Error(stop) = apply(s, at, m.value, format, mut run, level + 1) {
-                if let (0, Failed) = (run.quiet, view stop) {
-                    std.json_schema.pointer_token(mut run.path, text.as_string(m.key))
-                }
-                return Error(stop)
-            }
-        }
-    }
-    Ok(())
-}
-
-// JS-8. Applies the keywords of one subschema in the fixed order.
-fn keywords(
-    s: Schema,
-    node: Node,
-    x: std.json.Json,
-    format: Option[scoped fn(String, String) -> bool],
-    mut run: Run,
-    level: u64,
-) -> Result[(), Stop] {
-    if node.kind == KIND_TRUE {
-        return Ok(())
-    }
-    if node.kind == KIND_FALSE {
-        return fails(
-            mut run,
-            scoped fn() -> String {
-                "the schema accepts no value here"
-            },
-        )
-    }
-    if node.typed && !has_type(node.types, x) {
-        return fails(
-            mut run,
-            scoped fn() -> String {
-                type_reason(node.types)
-            },
-        )
-    }
-    if let Some(wanted) = node.constant {
-        if !equal(wanted, x, mut run)? {
-            return fails(
-                mut run,
-                scoped fn() -> String {
-                    "the value is not the const value"
-                },
-            )
-        }
-    }
-    if let Some(choices) = node.choices {
-        let mut found = false
-        let mut i: u64 = 0
-        while i < list.len(choices) && !found {
-            found = equal(choices[i], x, mut run)?
-            i += 1
-        }
-        if !found {
-            return fails(
-                mut run,
-                scoped fn() -> String {
-                    "the value is not one of the enum values"
-                },
-            )
-        }
-    }
-    match x {
-        Num(n) => numbers(node, text.as_string(n), mut run)?,
-        Str(t) => strings(s, node, text.as_string(t), format, mut run)?,
-        Arr(xs) => if seq.len(xs) != 0 || node.min_items != None {
-            arrays(s, node, xs, format, mut run, level)?
-        },
-        Obj(_) => objects(s, node, x, format, mut run, level)?,
-        std.json.Null | std.json.False | std.json.True => {},
-    }
-    if node.bare {
-        return Ok(())
-    }
-    if let Some(target) = node.target {
-        apply(s, target, x, format, mut run, level + 1)?
-    }
-    for branch in node.all_of {
-        apply(s, branch, x, format, mut run, level + 1)?
-    }
-    if list.len(node.any_of) != 0 {
-        let mut found = false
-        let mut shown = Shown(ready: false, seen: 0, first: U64_MAX)
-        let mut i: u64 = 0
-        while !found {
-            i = next_open(s, node.any_split, i, x, mut shown, mut run, level + 1)
-            if i >= list.len(node.any_of) {
-                break
-            }
-            found = accepts(s, node.any_of[i], x, format, mut run, level + 1)?
-            i += 1
-        }
-        if !found {
-            return fails(
-                mut run,
-                scoped fn() -> String {
-                    "no anyOf schema accepts the value"
-                },
-            )
-        }
-    }
-    if list.len(node.one_of) != 0 {
-        let mut matched: u64 = 0
-        let mut shown = Shown(ready: false, seen: 0, first: U64_MAX)
-        let mut i: u64 = 0
-        loop {
-            i = next_open(s, node.one_split, i, x, mut shown, mut run, level + 1)
-            if i >= list.len(node.one_of) {
-                break
-            }
-            if accepts(s, node.one_of[i], x, format, mut run, level + 1)? {
-                matched += 1
-            }
-            i += 1
-        }
-        if matched != 1 {
-            return fails(
-                mut run,
-                scoped fn() -> String {
-                    "\(matched) oneOf schemas accept the value; exactly one must"
-                },
-            )
-        }
-    }
-    if let Some(refused) = node.negated {
-        if accepts(s, refused, x, format, mut run, level + 1)? {
-            return fails(
-                mut run,
-                scoped fn() -> String {
-                    "the `not` schema accepts the value"
-                },
-            )
-        }
-    }
-    Ok(())
-}
-
-// JS-2. One application of the subschema `at` to a value, at `level`.
-fn apply(
-    s: Schema,
-    at: u64,
-    x: std.json.Json,
-    format: Option[scoped fn(String, String) -> bool],
-    mut run: Run,
-    level: u64,
-) -> Result[(), Stop] {
-    let mut here = at
-    let mut deep = level
-    loop {
-        if deep > s.depth {
-            return Error(Spent(Depth))
-        }
-        spend(mut run, 1)?
-        if !s.nodes[here].alias {
-            return keywords(s, s.nodes[here], x, format, mut run, deep)
-        }
-        here = option.unwrap_or(s.nodes[here].target, here)
-        deep += 1
-    }
 }
 
 /// JS-1. Applies a compiled schema to one value and reports the first error (JS-8).
@@ -2376,41 +325,160 @@ pub fn check(
     value: std.json.Json,
     format: Option[scoped fn(String, String) -> bool],
 ) -> Result[(), Failure] {
-    let mut run = Run(
-        path: string.new(),
-        left: schema.work,
-        quiet: 0,
-        reason: string.new(),
-        met: 0,
-        scratch: list.new(),
-    )
-    // The caller's format check runs once for each value that needs it, so not in both passes.
-    if schema.quick && !(schema.formats && option.is_some(format)) {
-        run.quiet = 1
-        if judge(schema, 0, value, mut run, 1, true) == Yes {
-            return Ok(())
+    let asks = schema.formats && option.is_some(format)
+    if !asks && glance(schema, value) == Yes {
+        return Ok(())
+    }
+    explain(schema, value, format)
+}
+
+/// JS-1. Whether `check` accepts a value, without the place or the reason of an error. A value that is
+/// refused before a bound is reached gives `false`.
+pub fn conforms(
+    schema: Schema,
+    value: std.json.Json,
+    format: Option[scoped fn(String, String) -> bool],
+) -> Result[bool, Bound] {
+    if !(schema.formats && option.is_some(format)) {
+        match glance(schema, value) {
+            Yes => return Ok(true),
+            No => return Ok(false),
+            Unsure => {},
         }
-        run.quiet = 0
-        run.left = schema.work
-        run.met = 0
-        string.truncate(mut run.path, 0)
     }
-    let found = scan(value, mut run.path, mut run.left)
-    match take found {
-        Clean => {},
-        Flaw(
-            take why,
-        ) => return Error(Violation(path: forward_path(mut run.path), reason: take why)),
-        Tired => return Error(Exceeded(Work)),
+    match explain(schema, value, format) {
+        Ok(_) => Ok(true),
+        Error(Violation(..)) => Ok(false),
+        Error(Exceeded(which)) => Error(which),
     }
-    match apply(schema, 0, value, format, mut run, 1) {
-        Ok(_) => Ok(()),
-        Error(
-            Failed,
-        ) => Error(Violation(
-            path: forward_path(mut run.path),
-            reason: replace(mut run.reason, string.new()),
-        )),
-        Error(Spent(which)) => Error(Exceeded(which)),
+}
+
+fn text_of(s: Schema, at: Span) -> View[String] in s {
+    string.slice(s.texts, wide(at.start), wide(at.start) + wide(at.count))
+}
+
+fn key_of(text: String) -> Key {
+    let raw = string.as_bytes(text)
+    let size = list.len(raw)
+    if size >= 8 {
+        return Key(size, head: list.word_le(raw, 0), tail: list.word_le(raw, size - 8))
     }
+    if size >= 4 {
+        let head: u32 = list.word_le(raw, 0)
+        let tail: u32 = list.word_le(raw, size - 4)
+        return Key(size, head: int.widen(head), tail: int.widen(tail))
+    }
+    if size == 0 {
+        return Key(size, head: 0, tail: 0)
+    }
+    let ends: u64 = int.widen(raw[0]) | (int.widen(raw[size - 1]) << 8)
+    Key(size, head: ends, tail: int.widen(raw[size / 2]))
+}
+
+// One byte that seldom agrees for two names.
+fn print_of(key: Key) -> u8 {
+    let word = key.head ^ int.rotate_left(key.tail, 29) ^ key.size
+    int.truncate(int.wrapping_mul(word, 0x9e3779b97f4a7c15) >> 56)
+}
+
+// The bits below `count`.
+fn below(count: u64) -> u64 {
+    if count >= 64 {
+        U64_MAX
+    } else {
+        (1 << count) - 1
+    }
+}
+
+fn mixed(a: u64, b: u64) -> u64 {
+    let (high, low) = int.mul_wide(a ^ 0x9e3779b97f4a7c15, b ^ 0xe7037ed1a0b428db)
+    high ^ low ^ int.rotate_left(a, 32)
+}
+
+fn bytes_digest(raw: Bytes) -> u64 {
+    let size = list.len(raw)
+    let mut out = size
+    let mut at = 0u64
+    while at + 8 <= size {
+        out = mixed(out, list.word_le(raw, at))
+        at += 8
+    }
+    let mut last = 0u64
+    while at < size {
+        last = (last << 8) | int.widen(raw[at])
+        at += 1
+    }
+    mixed(out, last)
+}
+
+fn has_type(mask: u8, x: std.json.Json) -> bool {
+    match x {
+        Null => mask & T_NULL != 0,
+        False | True => mask & T_BOOLEAN != 0,
+        Obj(_) => mask & T_OBJECT != 0,
+        Arr(_) => mask & T_ARRAY != 0,
+        Str(_) => mask & T_STRING != 0,
+        Num(n) => mask & T_NUMBER != 0 || mask & T_INTEGER != 0 && is_integer(text.as_string(n)),
+    }
+}
+
+// The place of a member name in a rule, or U64_MAX. Members often come in the order of the schema, so
+// `next` is tried first.
+fn place_of(s: Schema, rule: ObjectRule, key: Key, name: String, next: u64) -> u64 {
+    let count = wide(rule.names.count)
+    let start = wide(rule.names.start)
+    if next < count && is_name(s, s.names[start + next], key, name) {
+        return next
+    }
+    if count > 32 {
+        return place_sorted(s, rule, key, name)
+    }
+    let prints: Simd[u8, 32] = inline.lanes(rule.prints, 0)
+    let hits: u64 = int.widen(simd.bitmask(simd.eq(prints, simd.splat(print_of(key)))))
+    let mut found = hits & below(count)
+    while found != 0 {
+        let at: u64 = int.widen(int.trailing_zeros(found))
+        if is_name(s, s.names[start + at], key, name) {
+            return at
+        }
+        found &= found - 1
+    }
+    U64_MAX
+}
+
+fn is_name(s: Schema, known: Name, key: Key, name: String) -> bool {
+    known.key == key && (key.size <= 16 || text_of(s, known.text) == name)
+}
+
+fn place_sorted(s: Schema, rule: ObjectRule, key: Key, name: String) -> u64 {
+    let start = wide(rule.names.start)
+    let mut low = wide(rule.sorted)
+    let mut high = low + wide(rule.names.count)
+    while low < high {
+        let middle = low + (high - low) / 2
+        let place = wide(s.sorted[middle])
+        let known = view s.names[start + place]
+        match compare_names(key, name, known.key, text_of(s, known.text)) {
+            Equal => return place,
+            Less => {
+                high = middle
+            },
+            Greater => {
+                low = middle + 1
+            },
+        }
+    }
+    U64_MAX
+}
+
+fn compare_names(a: Key, x: String, b: Key, y: String) -> Order {
+    let first = order.compare((a.size, a.head, a.tail), (b.size, b.head, b.tail))
+    if first != Equal || a.size <= 16 {
+        return first
+    }
+    list.compare_bytes(string.as_bytes(x), string.as_bytes(y))
+}
+
+fn push_index(mut path: String, i: u64) {
+    string.push(mut path, "/\(i)")
 }

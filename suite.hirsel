@@ -158,7 +158,14 @@ fn is_assertion(key: String) -> bool {
         "format",
         "minItems",
         "maxItems",
+        "uniqueItems",
+        "minContains",
+        "maxContains",
+        "multipleOf",
+        "minProperties",
+        "maxProperties",
         "required",
+        "dependentRequired",
     ] {
         if key == k {
             return true
@@ -167,6 +174,38 @@ fn is_assertion(key: String) -> bool {
     false
 }
 
+/// A keyword whose value is one schema.
+fn is_applicator(key: String) -> bool {
+    for k in [
+        "additionalProperties",
+        "propertyNames",
+        "unevaluatedProperties",
+        "items",
+        "contains",
+        "unevaluatedItems",
+        "not",
+        "if",
+        "then",
+        "else",
+    ] {
+        if key == k {
+            return true
+        }
+    }
+    false
+}
+
+/// A keyword whose value is an object of schemas.
+fn is_schema_map(key: String) -> bool {
+    for k in ["properties", "patternProperties", "dependentSchemas", "$defs", "definitions"] {
+        if key == k {
+            return true
+        }
+    }
+    false
+}
+
+/// Puts the pointer of each subschema and each anchor in `found`.
 fn walk(
     schema: std.json.Json,
     path: String,
@@ -226,7 +265,12 @@ fn walk_members[in a](
             if !root || !plain {
                 return Error("$id")
             }
-        } else if key == "$ref" {
+        } else if key == "$anchor" || key == "$dynamicAnchor" {
+            let Str(t) = m.value else {
+                return Error(string.from(key))
+            }
+            list.push(mut found, string.from(text.as_string(t)))
+        } else if key == "$ref" || key == "$dynamicRef" {
             let Str(t) = m.value else {
                 return Error("external $ref")
             }
@@ -237,11 +281,16 @@ fn walk_members[in a](
                 return Error("$ref with a malformed percent escape")
             }
             list.push(mut refs, take decoded)
-        } else if key == "properties" || key == "$defs" || key == "definitions" {
+        } else if is_schema_map(key) {
             let Obj(subs) = m.value else {
                 return Error(string.from(key))
             }
             for s in subs {
+                if key == "patternProperties" {
+                    if let Some(why) = pattern_refusal(text.as_string(s.key)) {
+                        return Error(why)
+                    }
+                }
                 let mut sub = string.from(here)
                 token(mut sub, text.as_string(s.key))
                 walk(s.value, sub, false, mut found, mut refs)?
@@ -255,7 +304,7 @@ fn walk_members[in a](
                 walk(s, "\(here)/\(i)", false, mut found, mut refs)?
                 i += 1
             }
-        } else if key == "additionalProperties" || key == "items" || key == "not" {
+        } else if is_applicator(key) {
             walk(m.value, here, false, mut found, mut refs)?
         } else if key == "pattern" {
             if let Str(t) = m.value {
@@ -307,7 +356,7 @@ fn refusal(schema: std.json.Json) -> Option[String] {
     }
     for r in refs {
         if !list.contains(found, r) {
-            return Some("$ref to a location that is not a subschema")
+            return Some("a reference to a location that is not a subschema")
         }
     }
     None

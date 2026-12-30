@@ -5,7 +5,13 @@ pkg_v1.Package(
     description: Some("A bounded JSON Schema 2020-12 validator for schemas loaded at run time."),
     topics: Some(["json-schema", "json", "validation", "schema"]),
     charge: ChargeV1,
-    sources: [("jsonschema.hirsel", "jsonschema"), ("judge.hirsel", "jsonschema")],
+    sources: [
+        ("jsonschema.hirsel", "jsonschema"),
+        ("numbers.hirsel", "jsonschema"),
+        ("compile.hirsel", "jsonschema"),
+        ("judge.hirsel", "jsonschema"),
+        ("apply.hirsel", "jsonschema"),
+    ],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
         (

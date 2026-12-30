@@ -5,80 +5,22 @@
 // Yes: `scan` and `apply` accept the value. No: the schema refuses it. Unsure: only they can tell.
 type Verdict: key = Yes | No | Unsure
 
-// The length of a text and its first and last eight bytes, which are all of it up to 16 bytes.
-type Key: key + plain + shareable + send {
-    size: u64,
-    head: u64,
-    tail: u64,
+// What is known of one value while subschemas apply to it.
+type Look: plain {
+    // Nothing has looked at it yet. Then Yes also says that `scan` finds it clean.
+    fresh: bool,
+    // An `unevaluated` keyword waits for the marks: a bit for each member or item below the 64th,
+    // and the items from the start.
+    track: bool,
+    marks: u64,
+    reach: u64,
+    // `prints` holds its members.
+    shown: bool,
+    prints: Prints,
 }
 
-// A member that tells the branches of an `anyOf` or `oneOf` apart. Each branch gives it another
-// string `const` and refuses an object by it.
-type Tag: shareable + send {
-    name: String,
-    // The branch of each `const` plus one, at the `slot` of its text. The others hold 0.
-    slots: Inline[u8, 64],
-    // The most units the branches charge to refuse an object, without those for its members.
-    cost: u64,
-    // The most levels from a branch down to the `const`.
-    levels: u64,
-}
-
-fn key_of(text: String) -> Key {
-    let raw = string.as_bytes(text)
-    let size = list.len(raw)
-    if size == 0 {
-        return Key(size: 0, head: 0, tail: 0)
-    }
-    let head = word_of(raw, size)
-    let tail = if size > 8 {
-        list.word_be(raw, size - 8)
-    } else {
-        0
-    }
-    Key(size, head, tail)
-}
-
-fn shared_tag(nodes: List[Node], split: Split) -> Option[Tag] {
-    let Some(Some(first)) = list.first(split.guards) else {
-        return None
-    }
-    for (place, _) in first.tags {
-        let mut out = Tag(name: string.from(split.names[place]), slots: [0; 64], cost: 0, levels: 0)
-        let mut branch: u8 = 0
-        for guard in split.guards {
-            let Some(g) = guard else {
-                return None
-            }
-            for (other, at) in g.tags {
-                if other == place {
-                    if let Some(VStr(word)) = nodes[at].constant {
-                        let home = slot(word)
-                        if out.slots[home] != 0 || branch == 255 {
-                            return None
-                        }
-                        branch += 1
-                        out.slots[home] = branch
-                        out
-                            .cost += g.steps
-                            + list.len(g.needs)
-                            + 3
-                            + string.byte_len(word) / STRING_UNIT
-                    }
-                }
-            }
-            out.levels = order.max(out.levels, g.steps)
-        }
-        if int.widen(branch) == list.len(split.guards) {
-            return Some(take out)
-        }
-    }
-    None
-}
-
-fn slot(word: String) -> u64 {
-    let key = key_of(word)
-    int.wrapping_mul(key.head ^ key.tail ^ key.size, 0x9e3779b97f4a7c15) >> 58
+fn look(fresh: bool) -> Look {
+    Look(fresh, track: false, marks: 0, reach: 0, shown: false, prints: [0; 64])
 }
 
 fn paid(mut run: Run, units: u64) -> bool {
@@ -89,7 +31,15 @@ fn paid(mut run: Run, units: u64) -> bool {
     true
 }
 
-fn verdict(got: Result[(), Stop]) -> Verdict {
+fn verdict(got: Result[bool, Stop]) -> Verdict {
+    match got {
+        Ok(true) => Yes,
+        Ok(false) | Error(Failed) => No,
+        Error(Spent(_)) => Unsure,
+    }
+}
+
+fn passed(got: Result[(), Stop]) -> Verdict {
     match got {
         Ok(_) => Yes,
         Error(Failed) => No,
@@ -99,6 +49,10 @@ fn verdict(got: Result[(), Stop]) -> Verdict {
 
 // Looks at a value that no subschema is applied to.
 fn sweep(x: std.json.Json, mut run: Run) -> Verdict {
+    if run.left != 0 && is_plain(x) {
+        run.left -= 1
+        return Yes
+    }
     if let Clean = scan(x, mut run.path, mut run.left) {
         Yes
     } else {
@@ -106,157 +60,623 @@ fn sweep(x: std.json.Json, mut run: Run) -> Verdict {
     }
 }
 
-fn same(v: Value, x: std.json.Json, mut run: Run) -> Verdict {
-    if let (VStr(a), Str(b)) = (view v, view x) {
-        if !paid(mut run, 1 + string.byte_len(a) / STRING_UNIT) {
-            return Unsure
+fn cleaned(x: std.json.Json, mut look: Look, mut run: Run) -> bool {
+    if look.fresh {
+        if sweep(x, mut run) != Yes {
+            return false
         }
-        return if a == text.as_string(b) {
-            Yes
-        } else {
-            No
-        }
+        look.fresh = false
     }
-    match equal(v, x, mut run) {
-        Ok(true) => Yes,
-        Ok(false) => No,
-        Error(_) => Unsure,
+    true
+}
+
+// Whether a node accepts a scalar that takes no closer look. False decides nothing.
+fn fits(s: Schema, node: Node, x: std.json.Json, mut run: Run) -> bool {
+    match x {
+        Num(n) => in_range(s, node, text.as_string(n)),
+        Str(t) => {
+            let word = text.as_string(t)
+            if node.words.count == 0 {
+                return int.wrapping_sub(string.byte_len(word), wide(node.least)) < wide(node.room)
+            }
+            let count = wide(node.words.count)
+            if run.left < count {
+                return false
+            }
+            let key = key_of(word)
+            for at in wide(node.words.start) .. wide(node.words.start) + count {
+                if s.words[at] == key {
+                    run.left -= count
+                    return true
+                }
+            }
+            false
+        },
+        Null => node.plain_words && node.types & T_NULL != 0,
+        False | True => node.plain_words && node.types & T_BOOLEAN != 0,
+        Arr(_) | Obj(_) => false,
     }
 }
 
-// The place of a member name in `node.names`, or U64_MAX. The search begins at `next`.
-fn place_after(node: Node, name: String, next: u64) -> u64 {
-    let count = list.len(node.names)
-    if count > 16 {
-        return place_of(node, name, next)
-    }
-    let size = string.byte_len(name)
-    let likely = next < count && node.names[next].key.size == size
-    if !likely && node.marks & mark(name) == 0 {
-        return U64_MAX
-    }
-    let key = key_of(name)
-    let mut at = next
-    for _ in 0 .. count {
-        if at >= count {
-            at = 0
-        }
-        let known = view node.names[at]
-        if known.key == key && (key.size <= 16 || known.text == name) {
-            return at
-        }
-        at += 1
-    }
-    U64_MAX
-}
-
-// Whether two members have the same name.
-fn repeats(x: std.json.Json) -> bool {
-    let Obj(ms) = x else {
-        return false
-    }
-    if seq.len(ms) > 64 {
-        return std.json.has_duplicates(std.json.index(ms))
-    }
-    unscanned(ms) == None
-}
-
-// `fresh` says that nothing has looked at `x` yet. Then Yes also says that `scan` finds it clean.
-fn judge(s: Schema, at: u64, x: std.json.Json, mut run: Run, level: u64, fresh: bool) -> Verdict {
-    let mut here = at
-    let mut deep = level
+// Pays for one application of the subschema at `here` and follows its references and its tag. Yes
+// leaves in `here` the node that decides, at the level `deep`.
+fn settle(
+    s: Schema,
+    mut here: u32,
+    mut deep: u64,
+    x: std.json.Json,
+    mut run: Run,
+) -> Verdict {
     loop {
-        // One unit for the application and one for `scan`.
-        if deep > s.depth || run.left < 2 {
+        if deep > s.depth || !paid(mut run, 1) {
             return Unsure
         }
-        run.left -= 2
-        let node = view s.nodes[here]
+        let node = view s.nodes[wide(here)]
         if node.alias {
-            here = option.unwrap_or(node.target, here)
-        } else if node.fork {
-            match branch_of(node, x, deep, s.depth, mut run) {
+            here = node.target
+        } else if node.fork != NONE {
+            match branch_of(s, s.tags[wide(node.fork)], x, deep, mut run) {
                 Some(branch) => {
-                    if branch == U64_MAX {
+                    if branch == NONE {
                         return No
                     }
                     here = branch
                 },
-                None => break,
+                None => return Yes,
             }
         } else {
-            break
+            return Yes
         }
         deep += 1
     }
-    let node = view s.nodes[here]
-    if simple(node, x, mut run) {
+}
+
+// The one branch that the tag of `x` does not refuse, or NONE when it refuses them all.
+fn branch_of(s: Schema, tag: Tag, x: std.json.Json, level: u64, mut run: Run) -> Option[u32] {
+    let Obj(ms) = x else {
+        return None
+    }
+    let m = indexed.get(ms, 0)?
+    let Str(t) = m.value else {
+        return None
+    }
+    let name = text.as_string(m.key)
+    if key_of(name) != tag.key
+        || tag.key.size > 16 && name != text_of(s, tag.text)
+        || level + 1 + tag.levels > s.depth
+        || !paid(mut run, tag.cost + wide(tag.branches.count) * (2 * seq.len(ms) + 1)) {
+        return None
+    }
+    let found = s.slots[wide(tag.start) + slot_of(key_of(text.as_string(t)), tag.bits)]
+    if found == 0 {
+        return Some(NONE)
+    }
+    Some(s.kids[wide(tag.branches.start) + int.widen(found) - 1])
+}
+
+fn judge(s: Schema, at: u32, x: std.json.Json, mut run: Run, level: u64, fresh: bool) -> Verdict {
+    let mut here = at
+    let mut deep = level
+    // One unit is for `scan`.
+    if !paid(mut run, 1) {
+        return Unsure
+    }
+    let got = settle(s, mut here, mut deep, x, mut run)
+    if got != Yes {
+        return got
+    }
+    let node = view s.nodes[wide(here)]
+    if fits(s, node, x, mut run) {
         return Yes
     }
-    if node.kind != KIND_OBJECT {
-        return if node.kind == KIND_FALSE {
-            No
-        } else if fresh {
-            sweep(x, mut run)
-        } else {
-            Yes
-        }
+    let mut look = look(fresh)
+    let got = within(s, node, x, mut look, mut run, deep)
+    if got == Yes && !cleaned(x, mut look, mut run) {
+        return Unsure
     }
-    let mut fresh = fresh
-    if let (true, Num(n)) = (fresh, x) {
+    got
+}
+
+// Applies one more subschema to a value.
+fn also(
+    s: Schema,
+    at: u32,
+    x: std.json.Json,
+    mut look: Look,
+    mut run: Run,
+    level: u64,
+) -> Verdict {
+    let mut here = at
+    let mut deep = level
+    let got = settle(s, mut here, mut deep, x, mut run)
+    if got != Yes {
+        return got
+    }
+    within(s, s.nodes[wide(here)], x, mut look, mut run, deep)
+}
+
+// Applies the keywords of one node, in the order of JS-8 but for checks that are paid before.
+fn within(
+    s: Schema,
+    node: Node,
+    x: std.json.Json,
+    mut look: Look,
+    mut run: Run,
+    level: u64,
+) -> Verdict {
+    match node.kind {
+        Anything => return Yes,
+        Nothing => return No,
+        Rules => {},
+    }
+    if let Num(n) = x {
         // No comparison takes a number that `scan` would refuse.
-        if !exponent_fits(text.as_string(n)) {
+        if look.fresh && !exponent_fits(text.as_string(n))
+            || !paid(mut run, bytes_cost(text.as_string(n))) {
             return Unsure
         }
-        fresh = false
+        look.fresh = false
     }
     if node.typed && !has_type(node.types, x) {
         return No
     }
-    if option.is_some(node.constant) || option.is_some(node.choices) {
-        if fresh {
-            if sweep(x, mut run) != Yes {
-                return Unsure
-            }
-            fresh = false
-        }
-        if let Some(wanted) = node.constant {
-            let got = same(wanted, x, mut run)
+    let rest = rest_of(s, node, x)
+    if rest == NONE {
+        return each(s, node, x, mut look, mut run, level)
+    }
+    let size = size_of(x)
+    if size > 63 || !paid(mut run, size) || !cleaned(x, mut look, mut run) {
+        return Unsure
+    }
+    let (track, marks, reach) = (look.track, look.marks, look.reach)
+    look.track = true
+    look.marks = 0
+    look.reach = 0
+    let got = each(s, node, x, mut look, mut run, level)
+    if got != Yes {
+        return got
+    }
+    let mut left = below(size) & ~(look.marks | below(look.reach))
+    while left != 0 {
+        let i: u64 = int.widen(int.trailing_zeros(left))
+        left &= left - 1
+        if let Some(part) = part_of(x, i) {
+            let got = judge(s, rest, part, mut run, level + 1, false)
             if got != Yes {
                 return got
             }
         }
-        if let Some(choices) = node.choices {
-            let mut found = No
-            for choice in choices {
-                found = same(choice, x, mut run)
-                if found != No {
-                    break
-                }
-            }
-            if found != Yes {
-                return found
-            }
-        }
     }
-    let got = match x {
-        Num(n) => verdict(numbers(node, text.as_string(n), mut run)),
-        Str(t) => {
-            fresh = false
-            verdict(strings(s, node, text.as_string(t), None, mut run))
+    look.track = track
+    look.marks = marks | below(size)
+    look.reach = reach
+    Yes
+}
+
+fn part_of(x: std.json.Json, i: u64) -> Option[View[std.json.Json]] in x {
+    match x {
+        Arr(xs) => indexed.get(xs, i),
+        Obj(ms) => {
+            let m = indexed.get(ms, i)?
+            Some(m.value)
         },
-        Arr(xs) => judge_items(s, node, xs, mut run, deep, mut fresh),
-        Obj(_) => judge_members(s, node, x, mut run, deep, mut fresh),
-        std.json.Null | std.json.False | std.json.True => Yes,
+        Null | False | True | Num(_) | Str(_) => None,
     }
-    if got != Yes {
-        return got
-    }
-    if !node.bare {
-        let got = judge_all(s, node, x, mut run, deep + 1, mut fresh)
+}
+
+fn wants(look: Look, size: u64) -> bool {
+    look.track && look.marks | below(look.reach) | ~below(size) != U64_MAX
+}
+
+// The keywords but `type` and the `unevaluated` ones.
+fn each(
+    s: Schema,
+    node: Node,
+    x: std.json.Json,
+    mut look: Look,
+    mut run: Run,
+    level: u64,
+) -> Verdict {
+    if node.value != NONE {
+        if !cleaned(x, mut look, mut run) {
+            return Unsure
+        }
+        let rule = view s.value_rules[wide(node.value)]
+        let got = verdict(is_constant(s, rule, x, mut run))
         if got != Yes {
             return got
         }
+        let got = verdict(is_listed(s, rule, x, mut run))
+        if got != Yes {
+            return got
+        }
+    }
+    let got = match x {
+        Num(n) => if node.number == NONE {
+            Yes
+        } else {
+            passed(numbers(s, s.number_rules[wide(node.number)], text.as_string(n), mut run))
+        },
+        Str(t) => if node.text == NONE {
+            Yes
+        } else {
+            let rule = view s.text_rules[wide(node.text)]
+            passed(strings(s, rule, text.as_string(t), None, mut run))
+        },
+        Arr(xs) => if node.array == NONE {
+            Yes
+        } else {
+            judge_items(s, s.array_rules[wide(node.array)], x, xs, mut look, mut run, level)
+        },
+        Obj(_) => if node.object == NONE {
+            Yes
+        } else {
+            judge_members(s, s.object_rules[wide(node.object)], x, mut look, mut run, level)
+        },
+        Null | False | True => Yes,
+    }
+    if got != Yes || node.combo == NONE {
+        return got
+    }
+    judge_all(s, s.combos[wide(node.combo)], x, mut look, mut run, level + 1)
+}
+
+fn judge_items(
+    s: Schema,
+    rule: ArrayRule,
+    x: std.json.Json,
+    xs: IndexedSpan[std.json.Json],
+    mut look: Look,
+    mut run: Run,
+    level: u64,
+) -> Verdict {
+    let size = seq.len(xs)
+    if size < rule.least || size > rule.most {
+        return No
+    }
+    if rule.unique {
+        if !cleaned(x, mut look, mut run) {
+            return Unsure
+        }
+        let got = verdict(distinct(xs, mut run))
+        if got != Yes {
+            return got
+        }
+    }
+    let covered = wide(rule.prefix.count)
+    if covered != 0 || rule.items != NONE {
+        let hops = wide(rule.hops)
+        let mut done = 0u64
+        if covered == 0 && level + 1 + hops <= s.depth {
+            done = passing(s, s.nodes[wide(rule.quick)], xs, 2 + hops, mut run)
+        }
+        for i in done .. size {
+            let Some(item) = indexed.get(xs, i) else {
+                break
+            }
+            let at = if i < covered {
+                s.kids[wide(rule.prefix.start) + i]
+            } else {
+                rule.items
+            }
+            let got = if at != NONE {
+                judge(s, at, item, mut run, level + 1, look.fresh)
+            } else if look.fresh {
+                sweep(item, mut run)
+            } else {
+                break
+            }
+            if got != Yes {
+                return got
+            }
+        }
+        look.fresh = false
+        let reach = if rule.items != NONE {
+            size
+        } else {
+            covered
+        }
+        look.reach = order.max(look.reach, reach)
+    }
+    if rule.contains == NONE {
+        return Yes
+    }
+    if !cleaned(x, mut look, mut run) {
+        return Unsure
+    }
+    let every = rule.greatest != U64_MAX || wants(look, size)
+    let mut found = 0u64
+    let mut i = 0u64
+    for item in xs {
+        if found >= rule.fewest && !every {
+            break
+        }
+        match judge(s, rule.contains, item, mut run, level + 1, false) {
+            Yes => {
+                found += 1
+                if look.track {
+                    look.marks |= 1 << i
+                }
+            },
+            No => {},
+            Unsure => return Unsure,
+        }
+        i += 1
+    }
+    if found < rule.fewest || found > rule.greatest {
+        No
+    } else {
+        Yes
+    }
+}
+
+// How many items a node accepts at once before the first one that takes a closer look. Each costs
+// `units`.
+fn passing(
+    s: Schema,
+    node: Node,
+    xs: IndexedSpan[std.json.Json],
+    units: u64,
+    mut run: Run,
+) -> u64 {
+    let mut count = 0u64
+    for item in xs {
+        if run.left < units {
+            break
+        }
+        let good = if let Num(n) = item {
+            in_range(s, node, text.as_string(n))
+        } else {
+            fits(s, node, item, mut run)
+        }
+        if !good {
+            break
+        }
+        run.left -= units
+        count += 1
+    }
+    count
+}
+
+// The place of a member of an object of at most 64, or U64_MAX.
+fn find(s: Schema, look: Look, ms: IndexedSpan[std.json.Member], name: Name) -> u64 {
+    let mut like = prints_equal(look.prints, name.print) & below(seq.len(ms))
+    while like != 0 {
+        let at: u64 = int.widen(int.trailing_zeros(like))
+        like &= like - 1
+        if let Some(m) = indexed.get(ms, at) {
+            let word = text.as_string(m.key)
+            if is_name(s, name, key_of(word), word) {
+                return at
+            }
+        }
+    }
+    U64_MAX
+}
+
+fn shown(ms: IndexedSpan[std.json.Member], mut look: Look) {
+    if !look.shown {
+        show(ms, mut look.prints)
+        look.shown = true
+    }
+}
+
+// Whether each name of `dependentRequired` that is there has the names it asks for.
+fn judge_links(
+    s: Schema,
+    links: Span,
+    ms: IndexedSpan[std.json.Member],
+    mut look: Look,
+    mut run: Run,
+) -> Verdict {
+    if seq.len(ms) > 64 {
+        return Unsure
+    }
+    shown(ms, mut look)
+    for i in wide(links.start) .. wide(links.start) + wide(links.count) {
+        let link = view s.links[i]
+        if !paid(mut run, 1 + wide(link.needs.count)) {
+            return Unsure
+        }
+        if find(s, look, ms, s.names[wide(link.name)]) == U64_MAX {
+            continue
+        }
+        for j in wide(link.needs.start) .. wide(link.needs.start) + wide(link.needs.count) {
+            if find(s, look, ms, s.names[wide(s.kids[j])]) == U64_MAX {
+                return No
+            }
+        }
+    }
+    Yes
+}
+
+fn judge_name(s: Schema, at: u32, name: String, mut run: Run, level: u64) -> Verdict {
+    if !paid(mut run, bytes_cost(name)) {
+        return Unsure
+    }
+    region r {
+        let word = result.unwrap(std.json.parse(r, std.json.quote(name)))
+        judge(s, at, word, mut run, level, false)
+    }
+}
+
+fn judge_members(
+    s: Schema,
+    rule: ObjectRule,
+    x: std.json.Json,
+    mut look: Look,
+    mut run: Run,
+    level: u64,
+) -> Verdict {
+    let Obj(ms) = x else {
+        return Yes
+    }
+    let size = seq.len(ms)
+    if size < rule.fewest || size > rule.most {
+        return No
+    }
+    // The units but those that a member costs by its subschema.
+    if !paid(mut run, size * 2 + wide(rule.needs.count)) {
+        return Unsure
+    }
+    if rule.links.count != 0 {
+        let got = judge_links(s, rule.links, ms, mut look, mut run)
+        if got != Yes {
+            return got
+        }
+    }
+    if rule.naming != NONE {
+        for m in ms {
+            let got = judge_name(s, rule.naming, text.as_string(m.key), mut run, level + 1)
+            if got != Yes {
+                return got
+            }
+        }
+    }
+    if !rule.applies && rule.needs.count == 0 {
+        return Yes
+    }
+    let open = rule.additional == NONE && rule.patterns.count == 0
+    if open && !look.fresh && size <= 64 && wide(rule.names.count) <= 8 + size {
+        return judge_named(s, rule, ms, mut look, mut run, level)
+    }
+    let start = wide(rule.names.start)
+    let hops = wide(rule.hops)
+    let near = level + 1 + hops <= s.depth
+    // The names met below the 64th, and the count of the other required ones.
+    let mut met = 0u64
+    let mut later = 0u64
+    // The members with none of the first 64 names.
+    let mut loose = 0u64
+    let mut next = 0u64
+    let mut i = 0u64
+    for m in ms {
+        let name = text.as_string(m.key)
+        let key = key_of(name)
+        let place = place_of(s, rule, key, name, next)
+        let bit = 1u64 << (i & 63)
+        let mut at = NONE
+        let mut quick = NONE
+        let mut print = 0u8
+        if place != U64_MAX {
+            let known = view s.names[start + place]
+            next = place + 1
+            at = known.child
+            quick = known.quick
+            print = known.print
+            if place < 64 {
+                if (met >> place) & 1 != 0 {
+                    return Unsure
+                }
+                met |= 1 << place
+            } else {
+                loose |= bit
+                later += if known.required {
+                    1
+                } else {
+                    0
+                }
+            }
+        } else {
+            loose |= bit
+            print = print_of(key)
+        }
+        look.prints[i & 63] = print
+        i += 1
+        if rule.patterns.count != 0 {
+            let mut named = false
+            let got = judge_matched(
+                s, rule, at, name, m.value, mut named, look.fresh, mut run, level + 1,
+            )
+            if got != Yes {
+                return got
+            }
+            if named {
+                look.marks |= bit
+            }
+            continue
+        }
+        if at == NONE {
+            at = rule.additional
+            quick = rule.additional_quick
+        }
+        if at == NONE {
+            if look.fresh && sweep(m.value, mut run) != Yes {
+                return Unsure
+            }
+            continue
+        }
+        look.marks |= bit
+        if near && run.left >= 2 + hops {
+            if fits(s, s.nodes[wide(quick)], m.value, mut run) {
+                run.left = int.saturating_sub(run.left, 2 + hops)
+                continue
+            }
+        }
+        let got = judge(s, at, m.value, mut run, level + 1, look.fresh)
+        if got != Yes {
+            return got
+        }
+    }
+    look.shown = size <= 64
+    let sooner: u64 = int.widen(int.count_ones(met & rule.needed))
+    if sooner + later != wide(rule.needs.count) {
+        return No
+    }
+    if look.fresh {
+        let twice = if size > 64 {
+            std.json.has_duplicates(std.json.index(ms))
+        } else {
+            loose & int.wrapping_sub(loose, 1) != 0 && repeats(x, look.prints, loose)
+        }
+        if twice {
+            return Unsure
+        }
+        look.fresh = false
+    }
+    Yes
+}
+
+// Applies the subschemas that `patternProperties` gives a member, after its own `child` and before
+// `additionalProperties`.
+fn judge_matched(
+    s: Schema,
+    rule: ObjectRule,
+    child: u32,
+    name: String,
+    x: std.json.Json,
+    mut named: bool,
+    fresh: bool,
+    mut run: Run,
+    level: u64,
+) -> Verdict {
+    let mut fresh = fresh
+    if child != NONE {
+        let got = judge(s, child, x, mut run, level, fresh)
+        if got != Yes {
+            return got
+        }
+        fresh = false
+        named = true
+    }
+    for i in wide(rule.patterns.start) .. wide(rule.patterns.start) + wide(rule.patterns.count) {
+        let entry = s.matches[i]
+        match verdict(searches(s, entry.pattern, name, mut run)) {
+            Yes => {
+                let got = judge(s, entry.child, x, mut run, level, fresh)
+                if got != Yes {
+                    return got
+                }
+                fresh = false
+                named = true
+            },
+            No => {},
+            Unsure => return Unsure,
+        }
+    }
+    if !named && rule.additional != NONE {
+        named = true
+        return judge(s, rule.additional, x, mut run, level, fresh)
     }
     if fresh {
         return sweep(x, mut run)
@@ -264,268 +684,188 @@ fn judge(s: Schema, at: u64, x: std.json.Json, mut run: Run, level: u64, fresh: 
     Yes
 }
 
-// Whether a node with no more to look at than one scalar accepts it.
-fn simple(node: Node, x: std.json.Json, mut run: Run) -> bool {
-    if list.is_empty(node.words) {
-        return passes(node, x)
-    }
-    let Str(t) = x else {
-        return false
-    }
-    let key = key_of(text.as_string(t))
-    if key.size > 16 || run.left < list.len(node.words) {
-        return false
-    }
-    for word in node.words {
-        if word == key {
-            run.left -= list.len(node.words)
-            return true
+// Looks up the few names of a rule in an object that is known to be clean.
+fn judge_named(
+    s: Schema,
+    rule: ObjectRule,
+    ms: IndexedSpan[std.json.Member],
+    mut look: Look,
+    mut run: Run,
+    level: u64,
+) -> Verdict {
+    shown(ms, mut look)
+    let hops = wide(rule.hops)
+    let near = level + 1 + hops <= s.depth
+    let mut missing = false
+    // The first member that is refused. Only those before it can still reach a bound.
+    let mut worst = U64_MAX
+    for i in wide(rule.names.start) .. wide(rule.names.start) + wide(rule.names.count) {
+        let known = view s.names[i]
+        let at = find(s, look, ms, known)
+        if at == U64_MAX {
+            missing = missing || known.required
+            continue
+        }
+        if known.child == NONE || at > worst {
+            continue
+        }
+        let Some(m) = indexed.get(ms, at) else {
+            continue
+        }
+        look.marks |= 1 << at
+        if near && run.left >= 2 + hops {
+            if fits(s, s.nodes[wide(known.quick)], m.value, mut run) {
+                run.left = int.saturating_sub(run.left, 2 + hops)
+                continue
+            }
+        }
+        match judge(s, known.child, m.value, mut run, level + 1, false) {
+            Yes => {},
+            No => {
+                worst = at
+            },
+            Unsure => return Unsure,
         }
     }
-    false
-}
-
-// The one branch of a node with only an `anyOf` or a `oneOf` that the tag of `x` does not refuse, or
-// U64_MAX when it refuses them all.
-fn branch_of(node: Node, x: std.json.Json, level: u64, depth: u64, mut run: Run) -> Option[u64] {
-    let (Some(tag), Obj(ms)) = (view node.tag, view x) else {
-        return None
-    }
-    let m = indexed.get(ms, 0)?
-    let Str(t) = m.value else {
-        return None
-    }
-    let branches = if list.is_empty(node.any_of) {
-        view node.one_of
+    if missing || worst != U64_MAX {
+        No
     } else {
-        view node.any_of
+        Yes
     }
-    if text.as_string(m.key) != tag.name
-        || level + 1 + tag.levels > depth
-        || !paid(mut run, tag.cost + list.len(branches) * seq.len(ms)) {
-        return None
-    }
-    let found: u64 = int.widen(tag.slots[slot(text.as_string(t))])
-    if found == 0 {
-        return Some(U64_MAX)
-    }
-    Some(branches[found - 1])
 }
 
-fn judge_items(
-    s: Schema,
-    node: Node,
-    xs: IndexedSpan[std.json.Json],
-    mut run: Run,
-    level: u64,
-    mut fresh: bool,
-) -> Verdict {
-    let size = seq.len(xs)
-    if size < option.unwrap_or(node.min_items, 0)
-        || size > option.unwrap_or(node.max_items, U64_MAX) {
-        return No
-    }
-    let covered = list.len(node.prefix)
-    if covered == 0 && node.items == None {
-        return Yes
-    }
-    let mut done = 0u64
-    if let Some(at) = node.items {
-        if covered == 0 && level < s.depth && run.left / 2 >= size && s.nodes[at].leaf {
-            done = passing(s.nodes[at], xs)
-            run.left -= done * 2
-        }
-    }
-    for i in done .. size {
-        let Some(item) = indexed.get(xs, i) else {
-            break
-        }
-        let rule = if i < covered {
-            Some(node.prefix[i])
-        } else {
-            node.items
-        }
-        let got = if let Some(at) = rule {
-            judge(s, at, item, mut run, level + 1, fresh)
-        } else if fresh {
-            sweep(item, mut run)
-        } else {
-            break
-        }
-        if got != Yes {
-            return got
-        }
-    }
-    fresh = false
-    Yes
-}
-
-fn judge_members(
-    s: Schema,
-    node: Node,
-    x: std.json.Json,
-    mut run: Run,
-    level: u64,
-    mut fresh: bool,
-) -> Verdict {
-    let Obj(ms) = x else {
-        return Yes
-    }
-    if list.is_empty(node.required) && !node.has_properties && node.additional == None {
-        return Yes
-    }
-    let size = seq.len(ms)
-    if !paid(mut run, size * 2 + list.len(node.required)) {
-        return Unsure
-    }
-    let mut seen = 0u64
-    let mut next = 0u64
-    let mut others = 0u64
-    for m in ms {
-        let place = place_after(node, text.as_string(m.key), next)
-        let mut rule = node.additional
-        if place != U64_MAX {
-            let bit = 1u64 << place
-            if seen & bit != 0 {
-                return Unsure
-            }
-            seen |= bit
-            next = place + 1
-            if let Some(child) = node.names[place].child {
-                rule = Some(child)
-            }
-        } else {
-            others += 1
-        }
-        let got = if let Some(at) = rule {
-            if level < s.depth && paid(mut run, 2) {
-                if simple(s.nodes[at], m.value, mut run) {
-                    continue
-                }
-                run.left += 2
-            }
-            judge(s, at, m.value, mut run, level + 1, fresh)
-        } else if fresh {
-            sweep(m.value, mut run)
-        } else {
-            Yes
-        }
-        if got != Yes {
-            return got
-        }
-    }
-    if node.needed & seen != node.needed {
-        return No
-    }
-    if fresh && others > 1 && repeats(x) {
-        return Unsure
-    }
-    fresh = false
-    Yes
-}
-
-// `$ref`, `allOf`, `anyOf`, `oneOf` and `not`, in the order of `keywords`.
+// The keywords of `combine`, in its order.
 fn judge_all(
     s: Schema,
-    node: Node,
+    combo: Combo,
     x: std.json.Json,
+    mut look: Look,
     mut run: Run,
     level: u64,
-    mut fresh: bool,
 ) -> Verdict {
-    if let Some(target) = node.target {
-        let got = judge(s, target, x, mut run, level, fresh)
-        if got != Yes {
-            return got
-        }
-        fresh = false
-    }
-    for branch in node.all_of {
-        let got = judge(s, branch, x, mut run, level, fresh)
-        if got != Yes {
-            return got
-        }
-        fresh = false
-    }
-    if !list.is_empty(node.any_of) {
-        let got = choose(s, node.any_of, false, x, mut run, level, mut fresh)
+    if combo.target != NONE {
+        let got = also(s, combo.target, x, mut look, mut run, level)
         if got != Yes {
             return got
         }
     }
-    if !list.is_empty(node.one_of) {
-        let got = choose(s, node.one_of, true, x, mut run, level, mut fresh)
+    if combo.dynamic != NONE {
+        let got = also(s, combo.dynamic, x, mut look, mut run, level)
         if got != Yes {
             return got
         }
     }
-    let Some(refused) = node.negated else {
-        return Yes
+    for i in wide(combo.all_of.start) .. wide(combo.all_of.start) + wide(combo.all_of.count) {
+        let got = also(s, s.kids[i], x, mut look, mut run, level)
+        if got != Yes {
+            return got
+        }
     }
-    // A refusal is an answer here, so `x` must be known to be clean first.
-    if fresh && sweep(x, mut run) != Yes {
-        return Unsure
+    let size = size_of(x)
+    if combo.any_of.count != 0 {
+        let mut found = No
+        for i in wide(combo.any_of.start) .. wide(combo.any_of.start) + wide(combo.any_of.count) {
+            if found == Yes && !wants(look, size) {
+                break
+            }
+            match branch(s, s.kids[i], x, mut look, mut run, level) {
+                Yes => {
+                    found = Yes
+                },
+                No => {},
+                Unsure => return Unsure,
+            }
+        }
+        if found != Yes {
+            return No
+        }
     }
-    fresh = false
-    match judge(s, refused, x, mut run, level, false) {
-        Yes => No,
-        No => Yes,
-        Unsure => Unsure,
+    if combo.one_of.count != 0 {
+        let mut matched = 0u64
+        for i in wide(combo.one_of.start) .. wide(combo.one_of.start) + wide(combo.one_of.count) {
+            match branch(s, s.kids[i], x, mut look, mut run, level) {
+                Yes => {
+                    matched += 1
+                },
+                No => {},
+                Unsure => return Unsure,
+            }
+        }
+        if matched != 1 {
+            return No
+        }
     }
-}
-
-// Judges `anyOf`, or `oneOf` when `one` is set.
-fn choose(
-    s: Schema,
-    branches: List[u64],
-    one: bool,
-    x: std.json.Json,
-    mut run: Run,
-    level: u64,
-    mut fresh: bool,
-) -> Verdict {
-    // One branch can refuse what the next accepts, so `x` must be known to be clean first.
-    if fresh && sweep(x, mut run) != Yes {
-        return Unsure
-    }
-    fresh = false
-    let mut found = 0u64
-    for branch in branches {
-        match judge(s, branch, x, mut run, level, false) {
-            Yes => {
-                found += 1
-                if !one {
-                    break
-                }
-            },
+    if combo.negated != NONE {
+        let track = replace(mut look.track, false)
+        let got = branch(s, combo.negated, x, mut look, mut run, level)
+        look.track = track
+        match got {
+            Yes => return No,
             No => {},
             Unsure => return Unsure,
         }
     }
-    if found == 1 {
-        Yes
-    } else {
-        No
+    if combo.test != NONE && (combo.then != NONE || combo.other != NONE || wants(look, size)) {
+        let next = match branch(s, combo.test, x, mut look, mut run, level) {
+            Yes => combo.then,
+            No => combo.other,
+            Unsure => return Unsure,
+        }
+        if next != NONE {
+            let got = also(s, next, x, mut look, mut run, level)
+            if got != Yes {
+                return got
+            }
+        }
     }
+    let Obj(ms) = x else {
+        return Yes
+    }
+    if combo.links.count == 0 {
+        return Yes
+    }
+    if size > 64 || !paid(mut run, size + wide(combo.links.count)) {
+        return Unsure
+    }
+    shown(ms, mut look)
+    for i in wide(combo.links.start) .. wide(combo.links.start) + wide(combo.links.count) {
+        let link = view s.links[i]
+        if find(s, look, ms, s.names[wide(link.name)]) != U64_MAX {
+            let got = also(s, link.child, x, mut look, mut run, level)
+            if got != Yes {
+                return got
+            }
+        }
+    }
+    Yes
 }
 
-// The texts of a `const` or an `enum` of nothing but short strings, or none.
-fn words(node: Node) -> List[Key] {
-    let mut out: List[Key] = list.new()
-    if let Some(VStr(word)) = node.constant {
-        list.push(mut out, key_of(word))
-    } else if let Some(choices) = node.choices {
-        for choice in choices {
-            let VStr(word) = choice else {
-                return list.new()
-            }
-            list.push(mut out, key_of(word))
-        }
+// Applies a subschema whose refusal is an answer, so the value must be known to be clean first. What
+// it evaluates counts only when it accepts.
+fn branch(
+    s: Schema,
+    at: u32,
+    x: std.json.Json,
+    mut look: Look,
+    mut run: Run,
+    level: u64,
+) -> Verdict {
+    if !cleaned(x, mut look, mut run) {
+        return Unsure
     }
-    for key in out {
-        if key.size > 16 {
-            return list.new()
-        }
+    let (track, marks, reach) = (look.track, look.marks, look.reach)
+    let got = also(s, at, x, mut look, mut run, level)
+    if got != Yes {
+        look.track = track
+        look.marks = marks
+        look.reach = reach
     }
-    take out
+    got
+}
+
+// The one pass of `check`.
+fn glance(s: Schema, x: std.json.Json) -> Verdict {
+    let mut run = running(s.work)
+    run.quiet = 1
+    judge(s, 0, x, mut run, 1, true)
 }

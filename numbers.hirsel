@@ -1,0 +1,519 @@
+// JS-7. Numbers as exact decimals: order, integers, `multipleOf` and the ranges a leaf accepts.
+
+// An exact decimal: digits without leading or trailing zeros, times ten to the `scale`.
+// `top` is the power of ten just above the first digit. Zero has no digits.
+type Decimal: shareable + send {
+    negative: bool,
+    digits: Bytes,
+    scale: i64,
+    top: i64,
+}
+
+// A number of at most 19 digits and no exponent: `digits` / 10^`places`. Zero is not negative.
+type Short: key + plain + shareable + send {
+    negative: bool,
+    digits: u64,
+    places: u64,
+}
+
+// A number of the schema document. `wide` is its place in `Schema.decimals` when it does not fit a
+// `Short`.
+type Number: plain + shareable + send {
+    spelling: Span,
+    short: Option[Short],
+    wide: u32,
+}
+
+// The integers from `low` to `high`. `first` and `last` are the same ends, `packed`.
+type Range: plain + shareable + send {
+    low: i64,
+    high: i64,
+    first: i64,
+    last: i64,
+}
+
+fn byte_at(s: String, i: u64) -> u8 {
+    string.as_bytes(s)[i]
+}
+
+// JS-7. Whether the exponent of a JSON number has at most nine significant digits.
+fn exponent_fits(s: String) -> bool {
+    let data = string.as_bytes(s)
+    let size = list.len(data)
+    if size < 12 {
+        return true
+    }
+    let Some(marker) = list.find_byte2(data, 0, size, b'e', b'E') else {
+        return true
+    }
+    let mut i = marker + 1
+    if byte_at(s, i) == b'-' || byte_at(s, i) == b'+' {
+        i += 1
+    }
+    while i < size && byte_at(s, i) == b'0' {
+        i += 1
+    }
+    size - i <= 9
+}
+
+// JS-7. Reads a JSON number whose exponent fits.
+fn to_decimal(s: String) -> Decimal {
+    let size = string.byte_len(s)
+    let mut digits: Bytes = list.new()
+    let minus = byte_at(s, 0) == b'-'
+    let mut i: u64 = if minus {
+        1
+    } else {
+        0
+    }
+    let mut fractional = false
+    let mut scale: i64 = 0
+    while i < size && byte_at(s, i) != b'e' && byte_at(s, i) != b'E' {
+        let byte = byte_at(s, i)
+        if byte == b'.' {
+            fractional = true
+        } else {
+            if fractional {
+                scale -= 1
+            }
+            if byte != b'0' || list.len(digits) != 0 {
+                list.push(mut digits, byte)
+            }
+        }
+        i += 1
+    }
+    while list.len(digits) != 0 && digits[list.len(digits) - 1] == b'0' {
+        let _ = list.pop(mut digits)
+        scale += 1
+    }
+    if list.len(digits) == 0 {
+        return Decimal(negative: false, digits: take digits, scale: 0, top: 0)
+    }
+    if i < size {
+        i += 1
+        let mut sign: i64 = 1
+        if byte_at(s, i) == b'-' {
+            sign = -1
+            i += 1
+        } else if byte_at(s, i) == b'+' {
+            i += 1
+        }
+        let magnitude = result
+            .unwrap(int.parse_decimal_span(string.as_bytes(s), i, size, 999999999))
+        let exponent: i64 = int.narrow(magnitude)
+        scale += sign * exponent
+    }
+    let width: i64 = int.narrow(list.len(digits))
+    let top = scale + width
+    Decimal(negative: minus, digits: take digits, scale, top)
+}
+
+const TENS: Inline[
+    u64,
+    19,
+] = [
+    1,
+    10,
+    100,
+    1000,
+    10000,
+    100000,
+    1000000,
+    10000000,
+    100000000,
+    1000000000,
+    10000000000,
+    100000000000,
+    1000000000000,
+    10000000000000,
+    100000000000000,
+    1000000000000000,
+    10000000000000000,
+    100000000000000000,
+    1000000000000000000,
+]
+
+// The first eight bytes of a text, the last of them in the lowest place. `size` is the text's
+// length and is not 0. A shorter text leaves zeros in the high places.
+fn word_of(raw: Bytes, size: u64) -> u64 {
+    if size >= 4 {
+        let rest = order.min(size, 8) - 4
+        let high: u32 = list.word_be(raw, 0)
+        let low: u32 = list.word_be(raw, rest)
+        return (int.widen(high) << (rest * 8)) | int.widen(low)
+    }
+    let middle = size / 2
+    let last = size - 1
+    (int.widen(raw[0]) << (last * 8))
+        | (int.widen(raw[middle]) << ((last - middle) * 8))
+        | int.widen(raw[last])
+}
+
+// JS-7. Reads a JSON number without an exponent whose digits fit one word.
+fn to_short(s: String) -> Option[Short] {
+    let data = string.as_bytes(s)
+    let size = list.len(data)
+    let minus = data[0] == b'-'
+    let mut i: u64 = if minus {
+        1
+    } else {
+        0
+    }
+    if size - i > 19 {
+        return None
+    }
+    let mut digits = 0u64
+    let mut point = size
+    while i < size {
+        let digit = int.wrapping_sub(data[i], b'0')
+        if digit <= 9 {
+            digits = int.wrapping_add(int.wrapping_mul(digits, 10), int.widen(digit))
+        } else if data[i] == b'.' {
+            point = i + 1
+        } else {
+            return None
+        }
+        i += 1
+    }
+    Some(Short(negative: minus && digits != 0, digits, places: size - point))
+}
+
+// JS-7. Exact order of the number spelled `x`, whose short form is `short`, and number `at` of the
+// schema.
+fn order_of(s: Schema, x: String, short: Option[Short], at: u32) -> Order {
+    let limit = view s.numbers[wide(at)]
+    let Some(b) = limit.short else {
+        return compare(to_decimal(x), s.decimals[wide(limit.wide)])
+    }
+    let Some(a) = short else {
+        return compare(to_decimal(x), to_decimal(text_of(s, limit.spelling)))
+    }
+    short_order(a, b)
+}
+
+fn short_order(x: Short, y: Short) -> Order {
+    if x.negative != y.negative {
+        return if x.negative {
+            Less
+        } else {
+            Greater
+        }
+    }
+    let size = if x.places == y.places {
+        order.compare(x.digits, y.digits)
+    } else {
+        order.compare(
+            int.mul_wide(x.digits, TENS[y.places]),
+            int.mul_wide(y.digits, TENS[x.places]),
+        )
+    }
+    if x.negative {
+        order.reverse(size)
+    } else {
+        size
+    }
+}
+
+// The most decimal places a leaf has a range for.
+const RANGE_PLACES: u64 = 8
+
+// The digits of a `Short` in a range are below this. So a bound past it may stop at the end of i64.
+const RANGE_DIGITS: u64 = 1000000000000000000
+
+// The integers next to `limit` * 10^`places`: the greatest not above it and the least not below it.
+fn near(limit: Number, places: u64) -> Option[(i64, i64)] {
+    let Some(short) = limit.short else {
+        return None
+    }
+    let size: i64 = int.try_narrow(short.digits)?
+    let digits = if short.negative {
+        -size
+    } else {
+        size
+    }
+    if short.places <= places {
+        let exact = int.saturating_mul(digits, int.narrow(TENS[places - short.places]))
+        return Some((exact, exact))
+    }
+    let unit: i64 = int.narrow(TENS[short.places - places])
+    Some((int.div_floor(digits, unit), int.div_ceil(digits, unit)))
+}
+
+// An integer with one byte for each decimal digit, which keeps the order of the integers. One of
+// more than eight digits goes to the end of i64.
+fn packed(x: i64) -> i64 {
+    if x > 99999999 {
+        return int.I64_MAX
+    }
+    if x < -99999999 {
+        return int.I64_MIN
+    }
+    let mut rest = int.unsigned_abs(x)
+    let mut digits = 0u64
+    for place in 0u64 .. 8 {
+        digits |= (rest % 10) << (place * 8)
+        rest /= 10
+    }
+    let size: i64 = int.narrow(digits)
+    if x < 0 {
+        -size
+    } else {
+        size
+    }
+}
+
+// JS-7. Whether a numeric leaf accepts the number `x`. False decides nothing.
+fn in_range(s: Schema, node: Node, x: String) -> bool {
+    let raw = string.as_bytes(x)
+    let size = list.len(raw)
+    if size > 8 {
+        return long_in_range(s, node, x)
+    }
+    let minus = raw[0] == b'-'
+    let count = if minus {
+        size - 1
+    } else {
+        size
+    }
+    let mut digits = (word_of(raw, size) ^ 0x3030303030303030) & (U64_MAX >> ((8 - count) * 8))
+    let mut places = 0u64
+    // The bytes that are not digits.
+    let others = int.wrapping_add(digits, 0x7676767676767676) & 0x8080808080808080
+    if others != 0 {
+        places = int.widen(int.trailing_zeros(others) / 8)
+        let at = places * 8
+        if (others & (others - 1)) != 0 || (digits >> at) & 0xff != 0x1e {
+            return false
+        }
+        let fraction = (1u64 << at) - 1
+        digits = (digits & fraction) | ((digits >> 8) & ~fraction)
+    }
+    if places >= int.widen(node.places) {
+        return false
+    }
+    let range = view s.ranges[wide(node.ranges) + places]
+    let size: i64 = int.narrow(digits)
+    let value = if minus {
+        -size
+    } else {
+        size
+    }
+    range.first <= value && value <= range.last
+}
+
+fn long_in_range(s: Schema, node: Node, x: String) -> bool {
+    let Some(value) = to_short(x) else {
+        return false
+    }
+    if value.places >= int.widen(node.places) || value.digits >= RANGE_DIGITS {
+        return false
+    }
+    let digits: i64 = int.narrow(value.digits)
+    let range = view s.ranges[wide(node.ranges) + value.places]
+    if value.negative {
+        range.low <= -digits && -digits <= range.high
+    } else {
+        range.low <= digits && digits <= range.high
+    }
+}
+
+// JS-7. A spelling without a fraction or an exponent is an integer; another one is read.
+fn is_integer(s: String) -> bool {
+    for byte in string.as_bytes(s) {
+        if byte == b'.' || byte == b'e' || byte == b'E' {
+            return to_decimal(s).scale >= 0
+        }
+    }
+    true
+}
+
+// The number `at` of the schema, unless it is NONE.
+fn number_at(s: Schema, at: u32) -> Option[Number] {
+    if at == NONE {
+        return None
+    }
+    Some(s.numbers[wide(at)])
+}
+
+// The range of a numeric leaf with `places` decimal places, or None when a limit has no short form.
+fn range_of(s: Schema, rule: NumberRule, places: u64) -> Option[Range] {
+    let mut low = int.I64_MIN
+    let mut high = int.I64_MAX
+    if let Some(limit) = number_at(s, rule.minimum) {
+        let (_, least) = near(limit, places)?
+        low = least
+    }
+    if let Some(limit) = number_at(s, rule.above) {
+        let (below, _) = near(limit, places)?
+        low = order.max(low, int.saturating_add(below, 1))
+    }
+    if let Some(limit) = number_at(s, rule.maximum) {
+        let (most, _) = near(limit, places)?
+        high = most
+    }
+    if let Some(limit) = number_at(s, rule.below) {
+        let (_, above) = near(limit, places)?
+        high = order.min(high, int.saturating_sub(above, 1))
+    }
+    Some(Range(low, high, first: packed(low), last: packed(high)))
+}
+
+// JS-7. Exact order of two decimals.
+fn compare(a: Decimal, b: Decimal) -> Order {
+    if a.negative != b.negative {
+        return if a.negative {
+            Less
+        } else {
+            Greater
+        }
+    }
+    let a_zero = list.len(a.digits) == 0
+    let b_zero = list.len(b.digits) == 0
+    let size: Order = if a_zero || b_zero {
+        if a_zero && b_zero {
+            Equal
+        } else if a_zero {
+            Less
+        } else {
+            Greater
+        }
+    } else if a.top != b.top {
+        if a.top < b.top {
+            Less
+        } else {
+            Greater
+        }
+    } else {
+        list.compare_bytes(a.digits, b.digits)
+    }
+    if a.negative {
+        std.order.reverse(size)
+    } else {
+        size
+    }
+}
+
+// JS-7. A limit as a count: `None` unless the decimal is a non-negative integer. A value
+// above 2^64 - 1 is read as 2^64 - 1.
+fn to_count(d: Decimal) -> Option[u64] {
+    if d.negative || d.scale < 0 {
+        return None
+    }
+    if d.top > 20 {
+        return Some(U64_MAX)
+    }
+    let mut total = match int.parse_decimal_span(d.digits, 0, list.len(d.digits), U64_MAX) {
+        Ok(n) => n,
+        Error(_) => return Some(U64_MAX),
+    }
+    for _ in 0i64 .. d.scale {
+        total = int.saturating_mul(total, 10)
+    }
+    Some(total)
+}
+
+// The divisor of a `multipleOf`: `digits` * 10^`scale`, with no trailing zero in `digits`.
+type Step: plain + shareable + send {
+    digits: u64,
+    scale: i64,
+}
+
+// The step of a positive number of at most 19 significant digits.
+fn to_step(d: Decimal) -> Option[Step] {
+    let size = list.len(d.digits)
+    if d.negative || size == 0 || size > 19 {
+        return None
+    }
+    let digits = result.ok(int.parse_decimal_span(d.digits, 0, size, U64_MAX))?
+    Some(Step(digits, scale: d.scale))
+}
+
+fn times_mod(a: u64, b: u64, m: u64) -> u64 {
+    let (high, low) = int.mul_wide(a % m, b % m)
+    let (_, rest) = option.unwrap(int.div_wide(high, low, m))
+    rest
+}
+
+// `x` * 10^`power` modulo `m`.
+fn shifted_mod(x: u64, power: i64, m: u64) -> u64 {
+    let mut left = int.unsigned_abs(power)
+    let mut ten = 10 % m
+    let mut out = x % m
+    while left != 0 && out != 0 {
+        if left & 1 != 0 {
+            out = times_mod(out, ten, m)
+        }
+        ten = times_mod(ten, ten, m)
+        left >>= 1
+    }
+    out
+}
+
+// JS-7. Whether the number spelled `x`, whose short form is `short`, is an integer times `step`.
+fn is_multiple(x: String, short: Option[Short], step: Step) -> bool {
+    if let Some(value) = short {
+        let places: i64 = int.narrow(value.places)
+        let power = -places - step.scale
+        if value.digits == 0 {
+            return true
+        }
+        if power >= 0 {
+            return shifted_mod(value.digits, power, step.digits) == 0
+        }
+        // No `Short` but zero is a multiple of 10^19.
+        if power < -18 {
+            return false
+        }
+        let unit = TENS[int.unsigned_abs(power)]
+        return value.digits % unit == 0 && value.digits / unit % step.digits == 0
+    }
+    let value = to_decimal(x)
+    if list.is_empty(value.digits) {
+        return true
+    }
+    if value.scale < step.scale {
+        return false
+    }
+    let mut rest = 0u64
+    for digit in value.digits {
+        rest = (times_mod(rest, 10, step.digits) + int.widen(digit - b'0')) % step.digits
+    }
+    shifted_mod(rest, value.scale - step.scale, step.digits) == 0
+}
+
+// The same word for every spelling of one number.
+fn number_digest(x: String) -> u64 {
+    let (mut digits, mut scale) = (0u64, 0i64)
+    let mut negative = false
+    if let Some(value) = to_short(x) {
+        let places: i64 = int.narrow(value.places)
+        digits = value.digits
+        scale = -places
+        negative = value.negative
+        if digits == 0 {
+            return 0
+        }
+        while digits % 10 == 0 {
+            digits /= 10
+            scale += 1
+        }
+    } else {
+        let value = to_decimal(x)
+        let size = list.len(value.digits)
+        if size == 0 {
+            return 0
+        }
+        digits = match int.parse_decimal_span(value.digits, 0, size, U64_MAX) {
+            Ok(n) if size <= 19 => n,
+            Ok(_) | Error(_) => bytes_digest(value.digits),
+        }
+        scale = value.scale
+        negative = value.negative
+    }
+    let sign: u64 = if negative {
+        1
+    } else {
+        2
+    }
+    mixed(mixed(digits, int.unsigned_abs(scale)), sign)
+}
