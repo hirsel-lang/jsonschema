@@ -467,6 +467,15 @@ fn js8_order_of_the_applicators() -> Result[(), String] {
     )
 }
 
+const TAGGED: String =
+    "{\"properties\":{\"k\":{},\"n\":{}},\"oneOf\":[{\"properties\":{\"k\":{\"const\":\"a\"}}},{\"properties\":{\"k\":{\"const\":\"b\"}}}]}"
+
+const NEAR: String = "{\"properties\":{\"abcdefgh-1\":false,\"abcdefgh-1-abcdefgh\":false}}"
+
+const TWICE: String = "{\"p\":{\"a\":1,\"a\":2}}"
+
+const HUGE: String = "{\"p\":1e-1234567890}"
+
 /// JS-8. The first error is reported as a JSON Pointer, with `~0` and `~1` escapes.
 @test
 fn js8_first_error_path() -> Result[(), String] {
@@ -513,6 +522,13 @@ fn js8_first_error_path() -> Result[(), String] {
     want(run(wide, "{\(members)}", jsonschema.defaults(), None), Violated("/k69"), "70th member")?
     let short = string.slice(members, 0, string.byte_len(members) - 9)
     want(run(wide, "{\(short)}", jsonschema.defaults(), None), Violated(""), "70th name missing")?
+    let within = "{\"additionalProperties\":{},\"allOf\":[\(wide)]}"
+    want(
+        run(within, "{\(members)}", jsonschema.defaults(), None),
+        Violated("/k69"),
+        "70th in allOf",
+    )?
+    want(run(within, "{\(short)}", jsonschema.defaults(), None), Violated(""), "missing in allOf")?
     // Exact order across spellings of up to and over 19 digits.
     want(
         run(
@@ -635,6 +651,38 @@ fn js8_first_error_path() -> Result[(), String] {
         Violated("/1"),
         "ten exponent digits",
     )?
+    // JSON readers can disagree about these values wherever they stand.
+    for (
+        schema,
+        data,
+        path,
+    ) in [
+        ("{\"properties\":{\"p\":{\"properties\":{\"a\":{}}}}}", TWICE, "/p"),
+        ("{\"properties\":{\"p\":{\"properties\":{\"b\":{}}}}}", TWICE, "/p"),
+        ("{\"properties\":{\"p\":{\"patternProperties\":{\"^a\":{}}}}}", TWICE, "/p"),
+        ("{\"not\":{\"properties\":{\"p\":false}}}", TWICE, "/p"),
+        ("{\"prefixItems\":[{}]}", "[1,{\"a\":1,\"a\":2}]", "/1"),
+        ("{\"uniqueItems\":true}", "[1,{\"a\":1,\"a\":2}]", "/1"),
+        ("{\"properties\":{\"p\":{\"minimum\":1}}}", HUGE, "/p"),
+        ("{\"additionalProperties\":{\"not\":{\"const\":1}}}", HUGE, "/p"),
+    ] {
+        want(run(schema, data, jsonschema.defaults(), None), Violated(string.from(path)), schema)?
+    }
+    // A member meets the rules for its own name alone, whatever its place in the object.
+    for (
+        schema,
+        data,
+        wanted,
+        label,
+    ) in [
+        (TAGGED, "{\"n\":\"c\",\"k\":\"a\"}", Valid, "tag after another member"),
+        (TAGGED, "{\"n\":\"a\",\"k\":\"c\"}", Violated(""), "no such tag"),
+        (NEAR, "{\"abcdefgh-2\":1}", Valid, "another end"),
+        (NEAR, "{\"abcdefgh-2-abcdefgh\":1}", Valid, "another middle"),
+        (NEAR, "{\"abcdefgh-1-abcdefgh\":1}", Violated("/abcdefgh-1-abcdefgh"), "same name"),
+    ] {
+        want(run(schema, data, jsonschema.defaults(), None), wanted, label)?
+    }
     want(
         run("{\"maximum\":1e-000000000999999999}", "[]", jsonschema.defaults(), None),
         Valid,
