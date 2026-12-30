@@ -167,13 +167,15 @@ fn judge(s: Schema, at: u32, x: std.json.Json, mut run: Run, level: u64, fresh: 
                 }
                 let digits = (written ^ 0x3030303030303030)
                     & (U64_MAX >> ((64 + minus * 8 - size * 8) & 63))
-                let others = (int.wrapping_add(digits, 0x7676767676767676) & 0x8080808080808080) >> 7
+                let others = (int.wrapping_add(digits, 0x7676767676767676) & 0x8080808080808080)
+                    >> 7
                 // At most one byte is no digit, and that is the point.
                 if digits & int.wrapping_mul(others, 0xff) == int.wrapping_mul(others, POINT) {
                     let places: u64 = int.widen(int.trailing_zeros(others) & 63) / 8
                     let range = view s.ranges[wide(leaf.ranges) + places]
                     let sign = int.wrapping_sub(0, minus)
-                    int.wrapping_sub(int.wrapping_sub(digits ^ sign, sign), range.first) < range.width
+                    int.wrapping_sub(int.wrapping_sub(digits ^ sign, sign), range.first)
+                        < range.width
                 } else {
                     false
                 }
@@ -212,14 +214,7 @@ fn judge(s: Schema, at: u32, x: std.json.Json, mut run: Run, level: u64, fresh: 
 
 // Applies one more subschema to a value: its keywords in the order of JS-8 but for checks that are
 // paid before.
-fn also(
-    s: Schema,
-    at: u32,
-    x: std.json.Json,
-    mut look: Look,
-    mut run: Run,
-    level: u64,
-) -> Verdict {
+fn also(s: Schema, at: u32, x: std.json.Json, mut look: Look, mut run: Run, level: u64) -> Verdict {
     let mut here = at
     let mut deep = level
     loop {
@@ -257,6 +252,19 @@ fn also(
         }
         look.fresh = false
     }
+    let combo = node.combo
+    let rest = if combo == NONE {
+        NONE
+    } else {
+        rest_of(s, combo, x)
+    }
+    let mut size = 0u64
+    if rest != NONE {
+        size = size_of(x)
+        if size > 63 || !paid(mut run, size) {
+            return Unsure
+        }
+    }
     if node.typed && !has_type(node.types, x) {
         return No
     }
@@ -266,19 +274,8 @@ fn also(
             return got
         }
     }
-    let combo = node.combo
-    let rest = if combo == NONE {
-        NONE
-    } else {
-        rest_of(s, combo, x)
-    }
     let mut outer = (false, 0u64, 0u64)
-    let mut size = 0u64
     if rest != NONE {
-        size = size_of(x)
-        if size > 63 || !paid(mut run, size) {
-            return Unsure
-        }
         outer = (look.track, look.marks | below(size), look.reach)
         look.track = true
         look.marks = 0
@@ -333,13 +330,7 @@ fn also(
 }
 
 // `const` and `enum`.
-fn judge_value(
-    s: Schema,
-    at: u32,
-    x: std.json.Json,
-    mut look: Look,
-    mut run: Run,
-) -> Verdict {
+fn judge_value(s: Schema, at: u32, x: std.json.Json, mut look: Look, mut run: Run) -> Verdict {
     let words = s.leaves[wide(at)].words
     if let (Str(t), true) = (x, words.count != 0) {
         if is_word(s, at, text.as_string(t), mut run) {
@@ -516,13 +507,7 @@ fn shown(ms: IndexedSpan[std.json.Member], mut look: Look) {
 }
 
 // Whether each name of `dependentRequired` that is there has the names it asks for.
-fn judge_links(
-    s: Schema,
-    links: Span,
-    x: std.json.Json,
-    mut look: Look,
-    mut run: Run,
-) -> Verdict {
+fn judge_links(s: Schema, links: Span, x: std.json.Json, mut look: Look, mut run: Run) -> Verdict {
     let Obj(ms) = x else {
         return Yes
     }
@@ -656,13 +641,7 @@ type Kids = Inline[u32, 64]
 
 // Finds the subschemas of the members, but for those of patterns, and shows the names. Yes says that
 // every required name is there, and that no name is there twice when the object is fresh.
-fn meet(
-    s: Schema,
-    at: u32,
-    x: std.json.Json,
-    mut look: Look,
-    mut kids: Kids,
-) -> Verdict {
+fn meet(s: Schema, at: u32, x: std.json.Json, mut look: Look, mut kids: Kids) -> Verdict {
     let Obj(ms) = x else {
         return Yes
     }

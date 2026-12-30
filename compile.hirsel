@@ -387,8 +387,7 @@ fn name_list(x: std.json.Json, mut c: Compiler) -> Result[Span, Invalid] {
 fn fragment(reference: String, k: String, c: Compiler) -> Result[String, Invalid] {
     if !string.starts_with(reference, "#") {
         return Error(bad(
-            c,
-            "`\(k)` names another document; only references that start with `#` are supported",
+            c, "`\(k)` names another document; only references that start with `#` are supported",
         ))
     }
     let rest = std.http1.Span(start: 1, end: string.byte_len(reference))
@@ -553,11 +552,13 @@ fn literal(source: String, whole: Span) -> Option[Search] {
         }
     }
     let part = Span(start: whole.start + 1, count: int.narrow(end - 1))
-    Some(if ends {
-        Is(part)
-    } else {
-        Begins(part)
-    })
+    Some(
+        if ends {
+            Is(part)
+        } else {
+            Begins(part)
+        },
+    )
 }
 
 // JS-6a. The place of a `pattern`, compiled once, or why the regex package refuses it.
@@ -792,7 +793,10 @@ fn keyword(
         "dependentRequired" => {
             d.has |= HAS_OBJECT
             let Obj(ms) = v else {
-                return Error(bad(c, "the value must be an object whose values are arrays of strings"))
+                return Error(bad(
+                    c,
+                    "the value must be an object whose values are arrays of strings",
+                ))
             }
             d.object.links = Span(start: next_in(c.s.links), count: int.narrow(seq.len(ms)))
             for m in ms {
@@ -1013,9 +1017,10 @@ fn build(x: std.json.Json, mut c: Compiler, level: u64) -> Result[u32, Invalid] 
             let refers = d.combo.target != NONE || d.combo.dynamic != NONE
             d.node.alias = refers && seq.len(ms) == 1
         },
-        Null | Num(..) | Str(..) | Arr(..) => return Error(bad(
-            c, "a schema must be an object or a boolean",
-        )),
+        Null
+            | Num(..)
+            | Str(..)
+            | Arr(..) => return Error(bad(c, "a schema must be an object or a boolean")),
     }
     if !d.node.alias && d.node.kind != Nothing {
         finish(mut d, mut c)

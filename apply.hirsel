@@ -693,12 +693,7 @@ fn arrays(
 }
 
 // Pays for each required name up to the first one missing.
-fn required(
-    s: Schema,
-    at: u32,
-    x: std.json.Json,
-    mut run: Run,
-) -> Result[(), Stop] {
+fn required(s: Schema, at: u32, x: std.json.Json, mut run: Run) -> Result[(), Stop] {
     let rule = view s.object_rules[wide(at)]
     let Obj(ms) = x else {
         return Ok(())
@@ -738,12 +733,7 @@ fn required(
 }
 
 // `dependentRequired`: pays for each name up to the first one missing.
-fn dependents(
-    s: Schema,
-    at: u32,
-    x: std.json.Json,
-    mut run: Run,
-) -> Result[(), Stop] {
+fn dependents(s: Schema, at: u32, x: std.json.Json, mut run: Run) -> Result[(), Stop] {
     let rule = view s.object_rules[wide(at)]
     let Obj(ms) = x else {
         return Ok(())
@@ -887,12 +877,7 @@ fn member(
     got
 }
 
-fn is_constant(
-    s: Schema,
-    at: u32,
-    x: std.json.Json,
-    mut run: Run,
-) -> Result[bool, Stop] {
+fn is_constant(s: Schema, at: u32, x: std.json.Json, mut run: Run) -> Result[bool, Stop] {
     let rule = view s.value_rules[wide(at)]
     if rule.constant == NONE {
         return Ok(true)
@@ -902,12 +887,7 @@ fn is_constant(
 }
 
 // Whether a value is one of the `enum`.
-fn is_listed(
-    s: Schema,
-    at: u32,
-    x: std.json.Json,
-    mut run: Run,
-) -> Result[bool, Stop] {
+fn is_listed(s: Schema, at: u32, x: std.json.Json, mut run: Run) -> Result[bool, Stop] {
     let rule = view s.value_rules[wide(at)]
     for i in 0 .. wide(rule.choices.count) {
         let mut at = wide(s.kids[wide(rule.choices.start) + i])

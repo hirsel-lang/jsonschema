@@ -1,11 +1,6 @@
 // Laws for hirsel.ai/jsonschema. suite.hirsel runs the cases of the vendored
 // JSON-Schema-Test-Suite; the expectations here are derived by hand from DESIGN.md.
-type Got = Valid
-    | Violated(String)
-    | Spent(jsonschema.Bound)
-    | Refused(String)
-    | Unparsed
-    | Split
+type Got = Valid | Violated(String) | Spent(jsonschema.Bound) | Refused(String) | Unparsed | Split
 
 // What `check` gives, or Split when `conforms` gives another answer. `conforms` may refuse a value
 // before a bound that `check` reaches (JS-1).
@@ -251,9 +246,7 @@ fn js2_every_keyword_pays_its_units() -> Result[(), String] {
         "patternProperties",
     )?
     // The second item matches, so nobody looks at the third.
-    costs(
-        "{\"contains\":{\"const\":1}}", "[2,1,3]", 4 + 1 + 2 + 2, 2, Valid, "contains",
-    )?
+    costs("{\"contains\":{\"const\":1}}", "[2,1,3]", 4 + 1 + 2 + 2, 2, Valid, "contains")?
     costs(
         "{\"contains\":{\"const\":1},\"maxContains\":1}",
         "[2,1,3]",
@@ -282,8 +275,22 @@ fn js2_every_keyword_pays_its_units() -> Result[(), String] {
         Valid,
         "unevaluatedItems",
     )?
+    // The keyword waits before `type` refuses the branch.
     costs(
-        "{\"if\":{\"type\":\"number\"},\"then\":{\"minimum\":1}}", "1", 1 + 1 + 1 + 1, 2, Valid, "then",
+        "{\"anyOf\":[{\"type\":\"null\",\"unevaluatedItems\":true},true]}",
+        "[1,2]",
+        3 + 1 + 1 + 2 + 1,
+        3,
+        Valid,
+        "unevaluatedItems in a refused branch",
+    )?
+    costs(
+        "{\"if\":{\"type\":\"number\"},\"then\":{\"minimum\":1}}",
+        "1",
+        1 + 1 + 1 + 1,
+        2,
+        Valid,
+        "then",
     )?
     costs(
         "{\"$ref\":\"#a\",\"$dynamicRef\":\"#a\",\"$defs\":{\"b\":{\"$anchor\":\"a\",\"type\":\"null\"}}}",
@@ -308,7 +315,12 @@ fn js2_every_keyword_pays_its_units() -> Result[(), String] {
     )?
     // The same name in a branch of `not`, whose refusal must not come from a bound.
     costs(
-        "{\"not\":{\"required\":[\"b\"]}}", object, 2 + 1 + 1 + (1 + 2) + 1, 2, Valid, "a long name under not",
+        "{\"not\":{\"required\":[\"b\"]}}",
+        object,
+        2 + 1 + 1 + (1 + 2) + 1,
+        2,
+        Valid,
+        "a long name under not",
     )
 }
 
@@ -339,8 +351,7 @@ fn js7_long_arrays_find_equal_items() -> Result[(), String] {
     ] {
         want(
             run(unique, "\(unlike),\(twin)]", jsonschema.defaults(), None),
-            Violated(""),
-            "a second \(twin)",
+            Violated(""), "a second \(twin)",
         )?
     }
     Ok(())
@@ -423,7 +434,9 @@ fn js8_order_of_the_applicators() -> Result[(), String] {
     place("{\"contains\":false,\"items\":{\"type\":\"string\"}}", "[\"a\",1]", "/1")?
     place("{\"contains\":{\"type\":\"null\"},\"items\":true}", "[\"a\",1]", "")?
     place(
-        "{\"properties\":{\"a\":false},\"propertyNames\":{\"maxLength\":1}}", "{\"a\":1,\"bc\":2}", "",
+        "{\"properties\":{\"a\":false},\"propertyNames\":{\"maxLength\":1}}",
+        "{\"a\":1,\"bc\":2}",
+        "",
     )?
     // For each member: its own subschema, then the patterns, and `additionalProperties` alone.
     let nested =

@@ -20,6 +20,8 @@ pub fn defaults() -> Bounds
 pub fn compile(schema: std.json.Json, bounds: Bounds) -> Result[Schema, Invalid]
 pub fn check(schema: Schema, value: std.json.Json,
     format: Option[scoped fn(String, String) -> bool]) -> Result[(), Failure]
+pub fn conforms(schema: Schema, value: std.json.Json,
+    format: Option[scoped fn(String, String) -> bool]) -> Result[bool, Bound]
 ```
 
 A caller parses the schema text with `std.json.parse` and passes the document to `compile`.
@@ -38,15 +40,19 @@ type of its own. A `Schema` cannot hold part of a region document, so `compile` 
 `check` applies the schema to one parsed value. The value may be in any region. `check`
 returns `Ok(())` when the value is valid. It reports the first error only (JS-8).
 
+`conforms` gives the verdict of `check` without the place or the reason. It is the cheaper call
+for a value that is refused, since it stops where the value fails. It returns `Ok(true)` for
+exactly the values that `check` accepts. When `check` would reach a bound, `conforms` returns that
+bound, or `Ok(false)` when it refuses the value before the bound.
+
 ## JS-2: Bounds
 
 `defaults()` returns `Bounds(depth: 64, work: 1000000)`. A caller lowers either number by
 building its own `Bounds`. A `depth` above 64 is read as 64. `work` has no upper limit.
 
-**Depth.** Applying a schema to a value is one level. The root application is level 1.
-Each of `$ref`, `properties`, `additionalProperties`, `items`, `prefixItems`, `allOf`,
-`anyOf`, `oneOf` and `not` applies its subschema one level deeper. A `$ref` counts, so a
-reference cycle that consumes no input stops at the bound. An application at a level above
+**Depth.** Applying a schema to a value is one level. The root application is level 1. Each
+keyword that applies a subschema (the last two groups of the table in JS-3) applies it one level
+deeper. A `$ref` counts, so a reference cycle that consumes no input stops at the bound. An application at a level above
 `depth` returns `Error(Exceeded(Depth))`.
 
 `compile` uses the same number for the schema document. A subschema nested more than
@@ -57,17 +63,31 @@ names the depth bound.
 
 - one for each value in the instance, counted once before the schema is applied (JS-7);
 - one for each application of a schema to a value;
-- one for each name in a `required` list that is applied, and one for each member of the
-  object it is applied to;
-- one for each member of an object that `properties` or `additionalProperties` is applied
-  to;
-- one for each pair of values compared by `const` or `enum`, and one for each member of an
-  object compared;
-- one for each 256 bytes of a string that `minLength` or `maxLength` counts, or that
-  `const` or `enum` compares;
-- for each `pattern` applied to a string, `(b / 256 + 1) × (s / 1024 + 1)` units, where `b`
-  is the string's byte length and `s` is `regex.size` of the compiled pattern. One search
-  takes O((b + 1) × s) steps in the regex package (its RE-7), so this bounds it.
+- for `required` and `dependentRequired` together, one for each member of the object. Then one for
+  each `required` name up to the first one missing, one for each entry of `dependentRequired`, and
+  one for each name that an entry asks for up to the first one missing;
+- for `properties`, `patternProperties` and `additionalProperties` together, one for each member;
+- for `dependentSchemas`, one for each member and one for each entry;
+- for `unevaluatedItems` or `unevaluatedProperties`, one for each item or member. While such a
+  keyword waits, one for each 64 of them for each branch that is tried on the same value;
+- one for each pair of values compared by `const`, `enum` or `uniqueItems`, and one for each member
+  of the instance objects compared;
+- for `uniqueItems` on more than 16 items, one for each value in the array. Only items with the
+  same digest are then compared;
+- one for each 256 bytes of a string that `minLength` or `maxLength` counts, or that `const`,
+  `enum` or `uniqueItems` reads; of a number each time a schema is applied to it or `const`, `enum`
+  or `uniqueItems` reads it; and of a member name each time its member is paid for above or
+  `propertyNames` is applied to it;
+- for each `pattern` applied to a string, and each pattern of `patternProperties` applied to a
+  name, `(b / 256 + 1) × (s / 1024 + 1)` units, where `b` is the string's byte length and `s` is
+  `regex.size` of the compiled pattern. One search takes O((b + 1) × s) steps in the regex package
+  (its RE-7), so this bounds it. A pattern that is `^`, text without a special character, and
+  perhaps `$` needs no program, and its `s` is 0.
+
+`contains` stops at the item that reaches `minContains`, unless `maxContains` or an
+`unevaluatedItems` that waits needs the rest. `anyOf` stops at the first branch that accepts, unless
+an `unevaluated` keyword waits. `if` is applied only when there is a `then` or an `else`, or when an
+`unevaluated` keyword waits.
 
 Every loop in `check` pays a unit for each step, so the time of a check is bounded by
 `work` whatever the schema and the instance are. The caller's `format` check is not
@@ -76,14 +96,15 @@ counted.
 The unit that would pass `work` returns `Error(Exceeded(Work))`. Nested `anyOf` and
 `oneOf` therefore stop after at most `work` applications.
 
-`check` first tries one pass that looks at the value and applies the schema together. It
-charges each unit above, or more, and can only accept. When it does not accept, `check` starts
-again with all of `work` and counts exactly these units. An accepted value is therefore cheap, and
-a refused one costs up to one more pass. This pass is skipped when the caller gives a `format`
-check and the schema has a `format`, so the check runs once for each string.
+`check` first tries one pass that looks at the value and applies the schema together. It charges
+each unit above, or more, before the place where it gives an answer. `check` takes only an
+acceptance from it, and starts again with all of `work` and exactly these units otherwise.
+`conforms` takes a refusal too. An accepted value is therefore cheap, and one that `check` refuses
+costs up to one more pass. This pass is skipped when the caller gives a `format` check and the
+schema has a `format`, so the check runs once for each string.
 
 **No bound changes an answer.** `Exceeded` is not a verdict. A bound reached inside
-`anyOf`, `oneOf` or `not` ends the whole check with `Exceeded`; it is never counted as a
+`anyOf`, `oneOf`, `not`, `if` or `contains` ends the whole check with `Exceeded`; it is never counted as a
 branch that failed or passed.
 
 `compile` takes time O(n log n) in the size of the schema document and visits each value in
@@ -106,24 +127,39 @@ accepts none.
 | `const` | any value | every value |
 | `enum` | an array | every value |
 | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum` | a number | numbers |
+| `multipleOf` | a number above 0 with at most 19 digits | numbers |
 | `minLength`, `maxLength` | a non-negative integer | strings |
 | `pattern` | a string the regex package compiles (JS-6a) | strings |
 | `format` | a string | strings (JS-6) |
 | `minItems`, `maxItems` | a non-negative integer | arrays |
-| `prefixItems` | a non-empty array of schemas | arrays |
-| `items` | a schema | arrays |
+| `uniqueItems` | a boolean | arrays |
+| `minContains`, `maxContains` | a non-negative integer | arrays, beside `contains` |
+| `minProperties`, `maxProperties` | a non-negative integer | objects |
 | `required` | an array of different strings | objects |
-| `properties` | an object whose values are schemas | objects |
-| `additionalProperties` | a schema | objects |
-| `$ref` | a string (JS-5) | every value |
-| `allOf`, `anyOf`, `oneOf` | a non-empty array of schemas | every value |
-| `not` | a schema | every value |
+| `dependentRequired` | an object whose values are arrays of different strings | objects |
+| `$anchor`, `$dynamicAnchor` | a name (JS-5) | nothing; `$ref` targets |
 | `$defs`, `definitions` | an object whose values are schemas | nothing; `$ref` targets |
+| **To a part of the value** | | |
+| `prefixItems` | a non-empty array of schemas | arrays |
+| `items`, `contains`, `unevaluatedItems` | a schema | arrays |
+| `properties` | an object whose values are schemas | objects |
+| `patternProperties` | an object whose names are patterns (JS-6a) and whose values are schemas | objects |
+| `additionalProperties`, `propertyNames`, `unevaluatedProperties` | a schema | objects |
+| **To the value itself** | | |
+| `$ref`, `$dynamicRef` | a string (JS-5) | every value |
+| `allOf`, `anyOf`, `oneOf` | a non-empty array of schemas | every value |
+| `not`, `if`, `then`, `else` | a schema | every value |
+| `dependentSchemas` | an object whose values are schemas | objects |
 
 The type names are `null`, `boolean`, `object`, `array`, `number`, `string` and `integer`.
 A keyword that applies to one kind of value accepts every value of another kind.
 `items` applies to the elements after those that `prefixItems` covers.
-`additionalProperties` applies to the members that `properties` does not name.
+`additionalProperties` applies to the members that `properties` does not name and no pattern of
+`patternProperties` matches. `then` and `else` do nothing without `if`, and neither do
+`minContains` and `maxContains` without `contains`.
+`unevaluatedItems` and `unevaluatedProperties` apply to the items and members that no other keyword
+of the schema, or of a subschema that accepted the same value, applied to (Core §11). A branch that
+refuses the value, and anything below `not`, evaluates nothing.
 `$ref` applies together with the keywords beside it.
 `definitions` is not a 2020-12 keyword. It is accepted as a second name for `$defs`
 because documents written for older drafts still use it.
@@ -142,15 +178,10 @@ Every subschema in the document is compiled, including the ones under `$defs` th
 `compile` returns `Invalid` for every document it does not fully support. It never ignores
 a keyword that could reject a value.
 
-- **Every other keyword is refused.** A keyword that is not in the JS-3 table and not in
-  the ignored list below makes the schema invalid. This covers the 2020-12 keywords this
-  package does not implement: `patternProperties`, `propertyNames`,
-  `unevaluatedItems`, `unevaluatedProperties`, `dependentSchemas`, `dependentRequired`,
-  `if`, `then`, `else`, `contains`, `minContains`, `maxContains`, `uniqueItems`,
-  `multipleOf`, `minProperties`, `maxProperties`, `$anchor`, `$dynamicRef`,
-  `$dynamicAnchor` and `$vocabulary`. It also covers every keyword the package does not know, including
-  misspelled keywords and vendor extensions. The specification lets a validator ignore an
-  unknown keyword. This package refuses it, because an ignored misspelling of `maxLength`
+- **Every other keyword is refused.** The one keyword of 2020-12 among them is `$vocabulary`,
+  which belongs in a meta-schema. The rest are keywords the package does not know, including
+  misspelled ones, vendor extensions and those of older drafts. The specification lets a validator
+  ignore an unknown keyword. This package refuses it, because an ignored misspelling of `maxLength`
   accepts values the author meant to reject. The reason text names the keyword.
 - **Ignored keywords.** `title`, `description`, `$comment`, `default`, `examples`,
   `deprecated`, `readOnly` and `writeOnly` are ignored with any value. So are
@@ -167,23 +198,30 @@ a keyword that could reject a value.
 - **Repeated member names.** An object anywhere in the schema document that has two members
   with the same name is invalid. RFC 8259 leaves their meaning open.
 - **Numbers.** A number anywhere in the schema document whose exponent has more than nine
-  digits, not counting leading zeros, is invalid (JS-7).
+  digits, not counting leading zeros, is invalid (JS-7). So is a `multipleOf` with more than 19
+  digits, not counting the zeros at either end, because a remainder by it would not fit a machine
+  word.
 
 ## JS-5: References
 
-A `$ref` value is `#` or `#` followed by a JSON Pointer (RFC 6901). `#` names the root
-schema. The fragment is percent-decoded first, as RFC 3986 requires. The pointer's `~1` and
+A `$ref` value is `#`, `#` followed by a JSON Pointer (RFC 6901), or `#` followed by an anchor. `#`
+names the root schema. `$anchor` and `$dynamicAnchor` give the subschema that holds them a name: a
+letter or `_`, then letters, digits, `-`, `_` and `.` (Core §8.2.2). An anchor that two subschemas
+have makes the schema invalid. The fragment is percent-decoded first, as RFC 3986 requires. The pointer's `~1` and
 `~0` then stand for `/` and `~`.
 
-The pointer must name a subschema: a location that JS-3 compiles as a schema. Those are the
-root, the values of `properties`, `$defs` and `definitions`, the elements of `prefixItems`,
-`allOf`, `anyOf` and `oneOf`, and the values of `additionalProperties`, `items` and `not`.
+The pointer must name a subschema: a location that JS-3 compiles as a schema, such as the root, a
+value of `properties` or `$defs`, an element of `allOf`, or the value of `items`.
 `#/$defs/a`, `#/definitions/a` and `#/properties/a/items` are subschemas. `#/enum/0`,
 `#/properties` and a pointer to a missing member are not, and the schema is invalid.
 
 Every other `$ref` is external and makes the schema invalid. That includes a relative or
 absolute URI, an empty string, and a URI equal to the root `$id`. A percent escape that is
 malformed or decodes to invalid UTF-8 is invalid.
+
+`$dynamicRef` takes the same values and means the same as `$ref`. The two differ only when the
+schemas on the way from the root come from more than one document or `$id` (Core §8.2.3.2), and here
+there is one.
 
 References are resolved once, in `compile`. A reference cycle is legal. `check` follows it
 until the value is consumed or the depth bound stops it (JS-2).
@@ -247,13 +285,15 @@ it. The package compares numbers as exact decimals. It never converts one to a f
 
 - **`integer`.** A number is an integer when its value has no fractional part. `1`, `1.0`,
   `1e2` and `1.50e1` are integers. `1.5` and `1e-1` are not.
+- **Multiples.** The remainder for `multipleOf` is exact: `0.3` is a multiple of `0.1`, and `1e300`
+  is not one of `7`.
 - **Order.** `minimum`, `maximum`, `exclusiveMinimum` and `exclusiveMaximum` compare exact
   decimal values, at any size. `18446744073709551616` is above
   `maximum: 18446744073709551615`.
 - **Lengths.** `minLength` and `maxLength` count Unicode code points, not bytes or UTF-16
   units. `minItems` and `maxItems` count elements. A limit may be written `2.0`. A limit
   above 2^64 - 1 is read as 2^64 - 1, which no length reaches.
-- **Equality** for `const` and `enum` follows the specification. Two numbers are equal when
+- **Equality** for `const`, `enum` and `uniqueItems` follows the specification. Two numbers are equal when
   their values are equal, so `1`, `1.0` and `10e-1` are equal. Strings are equal when their
   code points are. Arrays are equal when they have the same length and equal elements in
   order. Objects are equal when they have the same member names and equal values, in any
@@ -287,20 +327,25 @@ Each call reports one error: the first one in this order.
   descends into a subschema when it reaches it. An unresolved `$ref` is reported after the
   whole document has been visited, in document order.
 - `check` applies the keywords of one schema in this fixed order: `type`, `const`, `enum`,
-  `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `minLength`, `maxLength`,
-  `pattern`, `format`, `minItems`, `maxItems`, `prefixItems` and `items` (elements in order),
-  `required` (names in order), `properties` and `additionalProperties` (members in
-  instance order), `$ref`, `allOf`, `anyOf`, `oneOf`, `not`.
+  `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `minLength`,
+  `maxLength`, `pattern`, `format`, `minItems`, `maxItems`, `uniqueItems`, `prefixItems` and `items`
+  (elements in order), `contains` with its two limits, `minProperties`, `maxProperties`, `required`
+  (names in order), `dependentRequired` (entries in order), `propertyNames` (members in instance
+  order), `properties`, `patternProperties` and `additionalProperties` (members in instance order,
+  and for each member in that order of keywords), `$ref`, `$dynamicRef`, `allOf`, `anyOf`, `oneOf`,
+  `not`, `if` with `then` or `else`, `dependentSchemas` (entries in order), and last
+  `unevaluatedItems` or `unevaluatedProperties`.
 
-A violation inside `$ref`, `allOf`, `properties`, `additionalProperties`, `items` or
-`prefixItems` is reported as the inner violation, with the inner path. A failed `anyOf`,
-`oneOf` or `not` is reported at the value they were applied to; the errors of their
-branches are dropped. A missing `required` member is reported at the object. A member that
-`additionalProperties: false` forbids is reported at that member.
+A violation inside a subschema is reported as the inner violation, with the inner path, but for
+these keywords. A failed `anyOf`, `oneOf`, `not` or `contains` is reported at the value they were
+applied to; the errors of their branches are dropped, and so are those of `if`. A name that
+`propertyNames` refuses is reported at the object, and so is a missing member. A member that
+`additionalProperties: false` or `unevaluatedProperties: false` forbids is reported at that member,
+and an item that `unevaluatedItems: false` forbids at that item.
 
 ## JS-9: Out of scope
 
-- Fetching or registering other schema documents, `$id` resolution and anchors.
+- Fetching or registering other schema documents, and `$id` resolution.
 - The keywords JS-4 lists as refused.
 - ECMA-262 regular expression features the regex package lacks (JS-6a).
 - Format checks of any kind (JS-6).
