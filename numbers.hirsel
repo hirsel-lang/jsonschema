@@ -24,7 +24,7 @@ type Number: plain + shareable + send {
     wide: u32,
 }
 
-// The integers from `low` to `high`. `first` is the lower end as `in_range` reads it, and `width`
+// The integers from `low` to `high`. `first` is the lower end as `judge` reads it, and `width`
 // counts the words from there to the upper end.
 type Range: plain + shareable + send {
     low: i64,
@@ -231,7 +231,7 @@ fn near(limit: Number, places: u64) -> Option[(i64, i64)] {
     Some((int.div_floor(digits, unit), int.div_ceil(digits, unit)))
 }
 
-// `x` / 10^`places` as `in_range` reads it from a text: a byte for each digit and for the point. The
+// `x` / 10^`places` as `judge` reads it from a text: a byte for each digit and for the point. The
 // words, with that of 0 at `ZERO`, keep the order of the numbers. One that takes more than eight bytes
 // goes beyond them all.
 fn packed(x: i64, places: u64) -> u64 {
@@ -257,7 +257,7 @@ fn packed(x: i64, places: u64) -> u64 {
 
 const ZERO: u64 = 4611686018427387904
 
-// A decimal point as `in_range` reads it.
+// A decimal point as `judge` reads it.
 const POINT: u64 = 0x1e
 
 fn range(low: i64, high: i64, places: u64) -> Range {
@@ -283,42 +283,8 @@ fn common_ranges(mut to: List[Range]) {
     }
 }
 
-// JS-7. Whether the leaf with the ranges from `first` on accepts the number `x` of at most eight
-// bytes. False decides nothing.
+// JS-7. Whether the leaf with the ranges from `first` on accepts the number `x`. False decides nothing.
 fn in_range(ranges: List[Range], first: u32, x: String) -> bool {
-    let raw = string.as_bytes(x)
-    let size = list.len(raw) & 15
-    let word: u64 = if size >= 4 {
-        let high: u32 = list.word_be(raw, 0)
-        let low: u32 = list.word_be(raw, size - 4)
-        (int.widen(high) << ((size * 8 - 32) & 63)) | int.widen(low)
-    } else {
-        // The first, the middle and the last byte are all.
-        let last = int.wrapping_sub(size, 1) & 3
-        let middle = size / 2
-        (int.widen(raw[0]) << (last * 8))
-            | (int.widen(raw[middle]) << (int.wrapping_sub(last, middle) * 8 & 63))
-            | int.widen(raw[last])
-    }
-    let minus: u64 = if raw[0] == b'-' {
-        1
-    } else {
-        0
-    }
-    // One byte for each digit and for the point.
-    let digits = (word ^ 0x3030303030303030) & (U64_MAX >> ((64 + minus * 8 - size * 8) & 63))
-    let others = (int.wrapping_add(digits, 0x7676767676767676) & 0x8080808080808080) >> 7
-    if digits & int.wrapping_mul(others, 0xff) != int.wrapping_mul(others, POINT) {
-        return false
-    }
-    let places: u64 = int.widen(int.trailing_zeros(others) & 63) / 8
-    let range = view ranges[wide(first) + places]
-    let signed = int.wrapping_sub(digits ^ int.wrapping_sub(0, minus), int.wrapping_sub(0, minus))
-    int.wrapping_sub(signed, range.first) < range.width
-}
-
-// `in_range` for a longer number.
-fn long_in_range(ranges: List[Range], first: u32, x: String) -> bool {
     let Some(value) = to_short(x) else {
         return false
     }

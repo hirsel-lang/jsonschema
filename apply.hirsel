@@ -505,14 +505,16 @@ const LONG_STRING: u64 = 512
 // JS-6a. Whether pattern `at` matches in `text`, for the units of JS-2. The least scratch is the
 // cheapest for one short string; a second one pays for scratch that keeps the pattern's states between
 // strings.
-fn searches(s: Schema, at: u32, text: String, mut run: Run) -> Result[bool, Stop] {
+fn searches(s: Schema, at: u32, text: String, mut run: Run) -> Verdict {
     let p = view s.patterns[wide(at)]
     let blocks = bytes_cost(text) + 1
-    spend(mut run, int.saturating_mul(blocks, p.cost))?
+    if !paid(mut run, int.saturating_mul(blocks, p.cost)) {
+        return Unsure
+    }
     let re = match p.search {
-        Begins(part) => return Ok(string.starts_with(text, text_of(s, part))),
-        Is(part) => return Ok(text == text_of(s, part)),
-        Steps(table) => return Ok(regex.dense_is_match(table, text)),
+        Begins(part) => return answer(string.starts_with(text, text_of(s, part))),
+        Is(part) => return answer(text == text_of(s, part)),
+        Steps(table) => return answer(regex.dense_is_match(table, text)),
         Searches(re) => re,
     }
     let slot = wide(at)
@@ -521,18 +523,18 @@ fn searches(s: Schema, at: u32, text: String, mut run: Run) -> Result[bool, Stop
     run.met |= bit
     if first && string.byte_len(text) < LONG_STRING {
         let mut once = regex.cache_with_budget(re, 0)
-        return Ok(regex.is_match(re, mut once, text, 0))
+        return answer(regex.is_match(re, mut once, text, 0))
     }
     while list.len(run.scratch) <= slot {
         list.push(mut run.scratch, None)
     }
     if let Some(mut kept) = run.scratch[slot] {
-        return Ok(regex.is_match(re, mut kept, text, 0))
+        return answer(regex.is_match(re, mut kept, text, 0))
     }
     let mut fresh = regex.cache(re)
     let found = regex.is_match(re, mut fresh, text, 0)
     run.scratch[slot] = Some(take fresh)
-    Ok(found)
+    answer(found)
 }
 
 fn strings(
@@ -567,7 +569,7 @@ fn strings(
             }
         }
     }
-    if rule.pattern != NONE && !searches(s, rule.pattern, text, mut run)? {
+    if rule.pattern != NONE && !decided(searches(s, rule.pattern, text, mut run))? {
         return fails(
             mut run,
             scoped fn() -> String {
@@ -844,7 +846,7 @@ fn objects(
         }
         for j in 0 .. wide(rule.patterns.count) {
             let entry = s.matches[wide(rule.patterns.start) + j]
-            if searches(s, entry.pattern, name, mut run)? {
+            if decided(searches(s, entry.pattern, name, mut run))? {
                 named = true
                 member(s, entry.child, m, format, mut run, level + 1)?
             }

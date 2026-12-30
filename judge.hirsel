@@ -31,6 +31,23 @@ fn paid(mut run: Run, units: u64) -> bool {
     true
 }
 
+fn answer(yes: bool) -> Verdict {
+    if yes {
+        Yes
+    } else {
+        No
+    }
+}
+
+// An answer that only the work bound can keep back.
+fn decided(got: Verdict) -> Result[bool, Stop] {
+    match got {
+        Yes => Ok(true),
+        No => Ok(false),
+        Unsure => Error(Spent(Work)),
+    }
+}
+
 fn verdict(got: Result[bool, Stop]) -> Verdict {
     match got {
         Ok(true) => Yes,
@@ -121,32 +138,60 @@ fn branch_of(s: Schema, at: u32, x: std.json.Json, level: u64, mut run: Run) -> 
 
 // Applies a subschema to a value that no other one has looked at.
 fn judge(s: Schema, at: u32, x: std.json.Json, mut run: Run, level: u64, fresh: bool) -> Verdict {
+    let leaf = view s.leaves[wide(at)]
     let known = match x {
         Num(n) => {
-            let word = text.as_string(n)
-            let first = s.leaves[wide(at)].ranges
-            if string.byte_len(word) <= 8 {
-                in_range(s.ranges, first, word)
+            let raw = string.as_bytes(text.as_string(n))
+            let size = list.len(raw)
+            if size > 8 {
+                in_range(s.ranges, leaf.ranges, text.as_string(n))
             } else {
-                long_in_range(s.ranges, first, word)
+                // The digits as `packed` writes them, but for the sign.
+                let head = raw[0]
+                let written: u64 = if size >= 4 {
+                    let high: u32 = list.word_be(raw, 0)
+                    let low: u32 = list.word_be(raw, size - 4)
+                    (int.widen(high) << ((size * 8 - 32) & 63)) | int.widen(low)
+                } else {
+                    // The first, the middle and the last byte are all.
+                    let last = size - 1
+                    let middle = size / 2
+                    (int.widen(head) << (last * 8 & 63))
+                        | (int.widen(raw[middle]) << (int.wrapping_sub(last, middle) * 8 & 63))
+                        | int.widen(raw[last])
+                }
+                let minus: u64 = if head == b'-' {
+                    1
+                } else {
+                    0
+                }
+                let digits = (written ^ 0x3030303030303030)
+                    & (U64_MAX >> ((64 + minus * 8 - size * 8) & 63))
+                let others = (int.wrapping_add(digits, 0x7676767676767676) & 0x8080808080808080) >> 7
+                // At most one byte is no digit, and that is the point.
+                if digits & int.wrapping_mul(others, 0xff) == int.wrapping_mul(others, POINT) {
+                    let places: u64 = int.widen(int.trailing_zeros(others) & 63) / 8
+                    let range = view s.ranges[wide(leaf.ranges) + places]
+                    let sign = int.wrapping_sub(0, minus)
+                    int.wrapping_sub(int.wrapping_sub(digits ^ sign, sign), range.first) < range.width
+                } else {
+                    false
+                }
             }
         },
         Str(t) => {
             let word = text.as_string(t)
-            let leaf = view s.leaves[wide(at)]
             if int.wrapping_sub(string.byte_len(word), wide(leaf.least)) < wide(leaf.room) {
-                leaf.pattern == NONE || verdict(searches(s, leaf.pattern, word, mut run)) == Yes
+                leaf.pattern == NONE || searches(s, leaf.pattern, word, mut run) == Yes
             } else {
                 leaf.words.count != 0 && is_word(s, at, word, mut run)
             }
         },
-        Null => s.leaves[wide(at)].whole & T_NULL != 0,
-        False | True => s.leaves[wide(at)].whole & T_BOOLEAN != 0,
+        Null => leaf.whole & T_NULL != 0,
+        False | True => leaf.whole & T_BOOLEAN != 0,
         Arr(_) | Obj(_) => false,
     }
-    if known
-        && level + int.widen(s.leaves[wide(at)].hops) <= s.depth
-        && paid(mut run, int.widen(s.leaves[wide(at)].cost)) {
+    if known && level + int.widen(leaf.hops) <= s.depth && paid(mut run, int.widen(leaf.cost)) {
         return Yes
     }
     // One unit is for `scan`.
@@ -155,7 +200,7 @@ fn judge(s: Schema, at: u32, x: std.json.Json, mut run: Run, level: u64, fresh: 
     }
     let mut look = look(fresh)
     let got = also(s, at, x, mut look, mut run, level)
-    if got == Yes && !cleaned(x, mut look, mut run) {
+    if got == Yes && look.fresh && sweep(x, mut run) != Yes {
         return Unsure
     }
     got
@@ -224,8 +269,9 @@ fn also(
         rest_of(s, combo, x)
     }
     let mut outer = (false, 0u64, 0u64)
+    let mut size = 0u64
     if rest != NONE {
-        let size = size_of(x)
+        size = size_of(x)
         if size > 63 || !paid(mut run, size) {
             return Unsure
         }
@@ -264,7 +310,12 @@ fn also(
     if got != Yes || rest == NONE {
         return got
     }
-    let got = judge_rest(s, rest, x, mut look, mut run, deep)
+    let left = below(size) & ~(look.marks | below(look.reach))
+    let got = if left == 0 {
+        Yes
+    } else {
+        judge_rest(s, rest, x, left, mut look, mut run, deep)
+    }
     look.track = outer.0
     look.marks = outer.1
     look.reach = outer.2
@@ -301,17 +352,18 @@ fn judge_value(
     verdict(is_listed(s, value, x, mut run))
 }
 
-// Applies an `unevaluated` keyword to the members or items without a mark.
+// Applies an `unevaluated` keyword to the members or items in `left`.
 fn judge_rest(
     s: Schema,
     rest: u32,
     x: std.json.Json,
+    left: u64,
     mut look: Look,
     mut run: Run,
     level: u64,
 ) -> Verdict {
-    let mut left = below(size_of(x)) & ~(look.marks | below(look.reach))
-    if left != 0 && !cleaned(x, mut look, mut run) {
+    let mut left = left
+    if !cleaned(x, mut look, mut run) {
         return Unsure
     }
     while left != 0 {
@@ -430,21 +482,15 @@ fn judge_items(
 
 // The place in an object of at most 64 members of the name at `at` in `Schema.names`, or U64_MAX.
 fn find(s: Schema, look: Look, ms: IndexedSpan[std.json.Member], at: u64) -> u64 {
-    let like = prints_equal(look.prints, s.names[at].print) & below(seq.len(ms))
-    if like == 0 {
-        return U64_MAX
-    }
-    find_among(s, ms, at, like)
-}
-
-fn find_among(s: Schema, ms: IndexedSpan[std.json.Member], at: u64, among: u64) -> u64 {
-    let mut like = among
+    let known = view s.names[at]
+    let mut like = prints_equal(look.prints, known.print) & below(seq.len(ms))
     while like != 0 {
         let i: u64 = int.widen(int.trailing_zeros(like))
         like &= like - 1
         if let Some(m) = indexed.get(ms, i) {
             let word = text.as_string(m.key)
-            if is_name(s, at, key_of(word), word) {
+            let key = key_of(word)
+            if key == known.key && (key.size <= 16 || text_of(s, known.text) == word) {
                 return i
             }
         }
@@ -724,7 +770,7 @@ fn judge_matched(
     }
     for i in wide(rule.patterns.start) .. wide(rule.patterns.start) + wide(rule.patterns.count) {
         let entry = s.matches[i]
-        match verdict(searches(s, entry.pattern, text.as_string(m.key), mut run)) {
+        match searches(s, entry.pattern, text.as_string(m.key), mut run) {
             Yes => {
                 let got = judge(s, entry.child, m.value, mut run, level, fresh)
                 if got != Yes {
@@ -943,7 +989,7 @@ fn branch(
     mut run: Run,
     level: u64,
 ) -> Verdict {
-    if !cleaned(x, mut look, mut run) {
+    if look.fresh && !cleaned(x, mut look, mut run) {
         return Unsure
     }
     let (track, marks, reach) = (look.track, look.marks, look.reach)
