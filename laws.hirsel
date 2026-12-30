@@ -187,7 +187,13 @@ fn js2_nested_one_of_stops_at_work() -> Result[(), String] {
     want(run(tagged, long, limits(64, 21), None), Spent(Work), "other tag 21")?
     // The tag is applied at level 4, below the root, the `$ref` and its subschema.
     want(run(tagged, long, limits(4, 22), None), Valid, "tag at level 4")?
-    want(run(tagged, long, limits(3, 22), None), Spent(Depth), "tag above level 3")
+    want(run(tagged, long, limits(3, 22), None), Spent(Depth), "tag above level 3")?
+    // The branch that the tag refuses first applies three `$ref`s to the member before it.
+    let deep =
+        "{\"oneOf\":[{\"properties\":{\"n\":{\"$ref\":\"#/$defs/a\"},\"k\":{\"const\":\"a\"}}},{\"properties\":{\"k\":{\"const\":\"b\"}}}],\"$defs\":{\"a\":{\"$ref\":\"#/$defs/b\"},\"b\":{\"$ref\":\"#/$defs/c\"},\"c\":true}}"
+    let after = "{\"n\":1,\"k\":\"b\"}"
+    want(run(deep, after, limits(6, 1000), None), Valid, "member before the tag at level 6")?
+    want(run(deep, after, limits(5, 1000), None), Spent(Depth), "member above level 5")
 }
 
 // A value that needs exactly `units` of work and `levels` of depth: every lower bound is reported.
@@ -322,6 +328,65 @@ fn js2_every_keyword_pays_its_units() -> Result[(), String] {
         Valid,
         "a long name under not",
     )
+}
+
+/// JS-7. Numbers of any spelling compare by value: each row holds spellings of one number, and the rows
+/// rise.
+@test
+fn js7_numbers_compare_by_value() -> Result[(), String] {
+    let rows: List[
+        List[String],
+    ] = [
+        ["-1E3", "-1000", "-1000.0"],
+        ["-99.5", "-995e-1"],
+        ["-1e1", "-10", "-10.0"],
+        ["-0.5", "-5e-1"],
+        ["0", "-0", "0.0", "-0.0", "0e5"],
+        ["0.25", "25e-2"],
+        ["0.5", "5E-1", "0.50"],
+        ["1", "1.0", "1e0", "10e-1"],
+        ["9.5", "95e-1"],
+        ["10", "1e1", "10.0"],
+        ["99", "99.0"],
+        ["100", "1e2", "1E+2", "100.00"],
+        ["1000.5", "10005e-1"],
+        ["100000", "1e5"],
+        ["99999999", "99999999.0"],
+        ["123456789", "1.23456789e8"],
+    ]
+    let mut numbers: List[(u64, String)] = []
+    let mut rank = 0u64
+    for row in rows {
+        for spelling in row {
+            list.push(mut numbers, (rank, clone(spelling)))
+        }
+        rank += 1
+    }
+    for (a, value) in numbers {
+        for (b, bound) in numbers {
+            for (
+                keyword,
+                holds,
+            ) in [
+                ("minimum", a >= b),
+                ("maximum", a <= b),
+                ("exclusiveMinimum", a > b),
+                ("exclusiveMaximum", a < b),
+            ] {
+                let schema = "{\"\(keyword)\":\(bound)}"
+                let wanted = if holds {
+                    Valid
+                } else {
+                    Violated("")
+                }
+                want(
+                    run(schema, value, jsonschema.defaults(), None),
+                    wanted, "\(value), \(schema)",
+                )?
+            }
+        }
+    }
+    Ok(())
 }
 
 /// JS-7. More items than are compared pair by pair: equal ones are found by value, whatever their
@@ -471,6 +536,9 @@ const TAGGED: String =
     "{\"properties\":{\"k\":{},\"n\":{}},\"oneOf\":[{\"properties\":{\"k\":{\"const\":\"a\"}}},{\"properties\":{\"k\":{\"const\":\"b\"}}}]}"
 
 const NEAR: String = "{\"properties\":{\"abcdefgh-1\":false,\"abcdefgh-1-abcdefgh\":false}}"
+
+const PREFIXES: String =
+    "{\"prefixItems\":[true,true],\"$ref\":\"#/$defs/a\",\"$defs\":{\"a\":{\"prefixItems\":[true]}},\"unevaluatedItems\":false}"
 
 const TWICE: String = "{\"p\":{\"a\":1,\"a\":2}}"
 
@@ -680,8 +748,40 @@ fn js8_first_error_path() -> Result[(), String] {
         (NEAR, "{\"abcdefgh-2\":1}", Valid, "another end"),
         (NEAR, "{\"abcdefgh-2-abcdefgh\":1}", Valid, "another middle"),
         (NEAR, "{\"abcdefgh-1-abcdefgh\":1}", Violated("/abcdefgh-1-abcdefgh"), "same name"),
+        (PREFIXES, "[1,2]", Valid, "a shorter prefix after a longer one"),
+        (PREFIXES, "[1,2,3]", Violated("/2"), "an item after both prefixes"),
     ] {
         want(run(schema, data, jsonschema.defaults(), None), wanted, label)?
+    }
+    // Eighty names that the schema asks for, the last of them asked for again below.
+    let mut names: String = string.from("\"n0\"")
+    for i in 1u64 .. 80 {
+        string.push(mut names, ",\"n\(i)\"")
+    }
+    let many = "{\"required\":[\(names)],\"allOf\":[{\"properties\":{\"n79\":{\"maximum\":79}}}]}"
+    for (
+        first,
+        renamed,
+        last,
+        wanted,
+        label,
+    ) in [
+        ("n0", 80u64, 79u64, Valid, "eighty names"),
+        ("m", 80u64, 79u64, Violated(""), "another first name"),
+        ("n0", 70u64, 79u64, Violated(""), "another name for the seventieth"),
+        ("n0", 80u64, 80u64, Violated("/n79"), "the last of eighty"),
+    ] {
+        let mut data = "{\"\(first)\":0"
+        for i in 1u64 .. 79 {
+            let name = if i == renamed {
+                "m"
+            } else {
+                "n"
+            }
+            string.push(mut data, ",\"\(name)\(i)\":\(i)")
+        }
+        string.push(mut data, ",\"n79\":\(last)}")
+        want(run(many, data, jsonschema.defaults(), None), wanted, label)?
     }
     want(
         run("{\"maximum\":1e-000000000999999999}", "[]", jsonschema.defaults(), None),
