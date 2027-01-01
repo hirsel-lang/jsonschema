@@ -383,7 +383,7 @@ fn accepts(
     s: Schema,
     at: u32,
     x: std.json.Json,
-    format: Option[scoped fn(String, String) -> bool],
+    format: Option[scoped fn(String, String) -> bool nowait],
     mut run: Run,
     level: u64,
     marks: bool,
@@ -442,7 +442,7 @@ fn into(
     s: Schema,
     at: u32,
     x: std.json.Json,
-    format: Option[scoped fn(String, String) -> bool],
+    format: Option[scoped fn(String, String) -> bool nowait],
     mut run: Run,
     level: u64,
 ) -> Result[(), Stop] {
@@ -558,7 +558,7 @@ fn strings(
     s: Schema,
     at: u32,
     text: String,
-    format: Option[scoped fn(String, String) -> bool],
+    format: Option[scoped fn(String, String) -> bool nowait],
     mut run: Run,
 ) -> Result[(), Stop] {
     let rule = view s.text_rules[wide(at)]
@@ -612,7 +612,7 @@ fn arrays(
     s: Schema,
     at: u32,
     xs: IndexedSpan[std.json.Json],
-    format: Option[scoped fn(String, String) -> bool],
+    format: Option[scoped fn(String, String) -> bool nowait],
     mut run: Run,
     level: u64,
 ) -> Result[(), Stop] {
@@ -773,7 +773,7 @@ fn names(
     s: Schema,
     at: u32,
     name: String,
-    format: Option[scoped fn(String, String) -> bool],
+    format: Option[scoped fn(String, String) -> bool nowait],
     mut run: Run,
     level: u64,
 ) -> Result[(), Stop] {
@@ -793,7 +793,7 @@ fn objects(
     s: Schema,
     at: u32,
     x: std.json.Json,
-    format: Option[scoped fn(String, String) -> bool],
+    format: Option[scoped fn(String, String) -> bool nowait],
     mut run: Run,
     level: u64,
 ) -> Result[(), Stop] {
@@ -871,7 +871,7 @@ fn member(
     s: Schema,
     at: u32,
     m: std.json.Member,
-    format: Option[scoped fn(String, String) -> bool],
+    format: Option[scoped fn(String, String) -> bool nowait],
     mut run: Run,
     level: u64,
 ) -> Result[(), Stop] {
@@ -908,7 +908,7 @@ fn keywords(
     s: Schema,
     at: u32,
     x: std.json.Json,
-    format: Option[scoped fn(String, String) -> bool],
+    format: Option[scoped fn(String, String) -> bool nowait],
     mut run: Run,
     level: u64,
 ) -> Result[(), Stop] {
@@ -968,7 +968,7 @@ fn combine(
     s: Schema,
     at: u32,
     x: std.json.Json,
-    format: Option[scoped fn(String, String) -> bool],
+    format: Option[scoped fn(String, String) -> bool nowait],
     mut run: Run,
     level: u64,
 ) -> Result[(), Stop] {
@@ -1082,7 +1082,7 @@ fn evaluated(
     at: u32,
     rest: u32,
     x: std.json.Json,
-    format: Option[scoped fn(String, String) -> bool],
+    format: Option[scoped fn(String, String) -> bool nowait],
     mut run: Run,
     level: u64,
 ) -> Result[(), Stop] {
@@ -1129,7 +1129,7 @@ fn apply(
     s: Schema,
     at: u32,
     x: std.json.Json,
-    format: Option[scoped fn(String, String) -> bool],
+    format: Option[scoped fn(String, String) -> bool nowait],
     mut run: Run,
     level: u64,
 ) -> Result[(), Stop] {
@@ -1168,7 +1168,7 @@ fn apply(
 fn explain(
     schema: Schema,
     value: std.json.Json,
-    format: Option[scoped fn(String, String) -> bool],
+    format: Option[scoped fn(String, String) -> bool nowait],
 ) -> Result[(), Failure] {
     let mut run = running(schema.work)
     match scan(value, mut run.path, mut run.left, U64_MAX) {

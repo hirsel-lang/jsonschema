@@ -19,9 +19,9 @@ pub opaque type Schema: shareable + send
 pub fn defaults() -> Bounds
 pub fn compile(schema: std.json.Json, bounds: Bounds) -> Result[Schema, Invalid]
 pub fn check(schema: Schema, value: std.json.Json,
-    format: Option[scoped fn(String, String) -> bool]) -> Result[(), Failure]
+    format: Option[scoped fn(String, String) -> bool nowait]) -> Result[(), Failure]
 pub fn conforms(schema: Schema, value: std.json.Json,
-    format: Option[scoped fn(String, String) -> bool]) -> Result[bool, Bound]
+    format: Option[scoped fn(String, String) -> bool nowait]) -> Result[bool, Bound]
 ```
 
 A caller parses the schema text with `std.json.parse` and passes the document to `compile`.

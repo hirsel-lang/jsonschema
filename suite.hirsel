@@ -394,7 +394,7 @@ fn has_tag(case: std.json.Json, tag: String) -> bool {
     false
 }
 
-fn suite_file(d: Dir, name: String, mut tally: Tally) -> Result[(), String] waits {
+fn suite_file(d: Dir, name: String, mut tally: Tally) -> Result[(), String] {
     let mut source = string.new()
     std.file.read_string_bounded(d, mut source, name, FILE_LIMIT) ?=> |_| "\(name): unreadable"
     let mut decided = 0u64
@@ -464,7 +464,7 @@ fn suite_file(d: Dir, name: String, mut tally: Tally) -> Result[(), String] wait
 }
 
 /// Every `.json` file under suite/tests, its subdirectories included, in byte order.
-fn suite_files(d: Dir) -> Result[List[String], String] waits {
+fn suite_files(d: Dir) -> Result[List[String], String] {
     let mut names: List[String] = list.new()
     let mut w = std.dir.walk(d, Some(SUITE))
     loop {
@@ -486,7 +486,7 @@ fn suite_files(d: Dir) -> Result[List[String], String] waits {
 
 /// JSON-Schema-Test-Suite, release 2020-12, every file and case.
 @test
-fn json_schema_test_suite(suite: Dir) -> Result[(), String] waits {
+fn json_schema_test_suite(suite: Dir) -> Result[(), String] {
     let mut tally = Tally(checked: 0, refused: 0, out_of_release: 0, format_assertion: 0)
     for name in suite_files(suite)? {
         suite_file(suite, name, mut tally)?

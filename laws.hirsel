@@ -7,7 +7,7 @@ type Got = Valid | Violated(String) | Spent(jsonschema.Bound) | Refused(String) 
 fn judged(
     schema: jsonschema.Schema,
     value: std.json.Json,
-    format: Option[scoped fn(String, String) -> bool],
+    format: Option[scoped fn(String, String) -> bool nowait],
 ) -> Got {
     let quick = jsonschema.conforms(schema, value, format)
     match jsonschema.check(schema, value, format) {
@@ -33,7 +33,7 @@ fn run(
     schema: String,
     data: String,
     bounds: jsonschema.Bounds,
-    format: Option[scoped fn(String, String) -> bool],
+    format: Option[scoped fn(String, String) -> bool nowait],
 ) -> Got {
     region r {
         let Ok(document) = std.json.parse(r, schema) else {

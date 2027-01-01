@@ -355,7 +355,7 @@ fn running(work: u64) -> Run {
 pub fn check(
     schema: Schema,
     value: std.json.Json,
-    format: Option[scoped fn(String, String) -> bool],
+    format: Option[scoped fn(String, String) -> bool nowait],
 ) -> Result[(), Failure] {
     let asks = schema.formats && option.is_some(format)
     if !asks && glance(schema, value) == Yes {
@@ -369,7 +369,7 @@ pub fn check(
 pub fn conforms(
     schema: Schema,
     value: std.json.Json,
-    format: Option[scoped fn(String, String) -> bool],
+    format: Option[scoped fn(String, String) -> bool nowait],
 ) -> Result[bool, Bound] {
     if !(schema.formats && option.is_some(format)) {
         match glance(schema, value) {
