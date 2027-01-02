@@ -794,6 +794,10 @@ fn custom_date(name: String, value: String) -> bool {
     name == "custom-date" && value == "2026-02-28"
 }
 
+fn always_ok(name: String, value: String) -> bool {
+    true
+}
+
 fn never(name: String, value: String) -> bool {
     false
 }
@@ -942,4 +946,277 @@ fn js6a_dot_excludes_every_line_terminator() -> Result[(), String] {
     )?
     want(run(schema, "\"a\\tb\"", jsonschema.defaults(), None), Valid, "tab")?
     want(run(schema, "\"a\\u0085b\"", jsonschema.defaults(), None), Valid, "NEXT LINE")
+}
+
+// Compares the `judge` fast path (`format: None`) against the `apply` exact path
+// (`format: Some(always_ok)` on a schema with an unreachable `format` in `$defs`).
+fn diff_judge_apply(
+    schema: String,
+    data: String,
+    bounds: jsonschema.Bounds,
+    label: String,
+) -> Result[(), String] {
+    region r {
+        let Ok(document) = std.json.parse(r, schema) else {
+            return Error("\(label): bad schema JSON")
+        }
+        let Ok(value) = std.json.parse(r, data) else {
+            return Error("\(label): bad instance JSON")
+        }
+        let Ok(compiled) = jsonschema.compile(document, bounds) else {
+            return Error("\(label): schema failed to compile")
+        }
+        let fast_check = jsonschema.check(compiled, value, None)
+        let exact_check = jsonschema.check(compiled, value, Some(always_ok))
+        let fast_conforms = jsonschema.conforms(compiled, value, None)
+        let exact_conforms = jsonschema.conforms(compiled, value, Some(always_ok))
+        let checks_match = match (view fast_check, view exact_check) {
+            (Ok(_), Ok(_)) => true,
+            (Error(Violation(path: a, reason: _)), Error(Violation(path: b, reason: _))) => a == b,
+            (Error(Exceeded(a)), Error(Exceeded(b))) => a == b,
+            (Ok(_) | Error(_), Ok(_) | Error(_)) => false,
+        }
+        if !checks_match {
+            return Error("\(label): check differed between judge and apply")
+        }
+        let conforms_match = match (fast_conforms, exact_conforms) {
+            (Ok(a), Ok(b)) => a == b,
+            (Error(a), Error(b)) => a == b,
+            // JS-1: `conforms` may refuse a value before reaching a bound that `apply` hits.
+            (Ok(false), Error(_)) => true,
+            (Ok(_) | Error(_), Ok(_) | Error(_)) => false,
+        }
+        if !conforms_match {
+            return Error("\(label): conforms differed between judge and apply")
+        }
+        Ok(())
+    }
+}
+
+/// JS-1. Differential check that `judge` (fast path) and `apply` (exact path) agree across
+/// leaf scalars, ranges, strings, patterns, objects, arrays, combinators, tagged unions,
+/// instance flaws, and tight work/depth bounds.
+@test
+fn js1_judge_matches_apply() -> Result[(), String] {
+    let f = "\"_f\":{\"format\":\"noop\"}"
+    let cases: List[(String, String, String)] = [
+        // Scalar leaves: numbers (1..8 bytes, >8 bytes, negatives, decimals, exponents).
+        (
+            "{\"$defs\":{\(f)},\"type\":\"number\",\"minimum\":-100.25,\"maximum\":9999.75}",
+            "0",
+            "zero in range",
+        ),
+        (
+            "{\"$defs\":{\(f)},\"type\":\"number\",\"minimum\":-100.25,\"maximum\":9999.75}",
+            "-100.25",
+            "exact min",
+        ),
+        (
+            "{\"$defs\":{\(f)},\"type\":\"number\",\"minimum\":-100.25,\"maximum\":9999.75}",
+            "-100.251",
+            "below min",
+        ),
+        (
+            "{\"$defs\":{\(f)},\"type\":\"number\",\"minimum\":-100.25,\"maximum\":9999.75}",
+            "9999.75",
+            "exact max",
+        ),
+        (
+            "{\"$defs\":{\(f)},\"type\":\"number\",\"minimum\":-100.25,\"maximum\":9999.75}",
+            "9999.7501",
+            "above max (>8 bytes)",
+        ),
+        (
+            "{\"$defs\":{\(f)},\"type\":\"number\",\"minimum\":-100.25,\"maximum\":9999.75}",
+            "1e2",
+            "exponent in range",
+        ),
+        (
+            "{\"$defs\":{\(f)},\"type\":\"integer\",\"exclusiveMinimum\":0,\"exclusiveMaximum\":10}",
+            "1.0",
+            "integer 1.0",
+        ),
+        (
+            "{\"$defs\":{\(f)},\"type\":\"integer\",\"exclusiveMinimum\":0,\"exclusiveMaximum\":10}",
+            "1.5",
+            "non-integer 1.5",
+        ),
+        (
+            "{\"$defs\":{\(f)},\"type\":\"integer\",\"exclusiveMinimum\":0,\"exclusiveMaximum\":10}",
+            "0",
+            "exclusive min boundary",
+        ),
+        ("{\"$defs\":{\(f)},\"type\":\"number\",\"multipleOf\":0.25}", "1.75", "multipleOf hit"),
+        ("{\"$defs\":{\(f)},\"type\":\"number\",\"multipleOf\":0.25}", "1.76", "multipleOf miss"),
+        // Strings: length, UTF-8, pattern, enum/const words.
+        (
+            "{\"$defs\":{\(f)},\"type\":\"string\",\"minLength\":2,\"maxLength\":4,\"pattern\":\"^[a-z]+$\"}",
+            "\"abc\"",
+            "string pattern hit",
+        ),
+        (
+            "{\"$defs\":{\(f)},\"type\":\"string\",\"minLength\":2,\"maxLength\":4,\"pattern\":\"^[a-z]+$\"}",
+            "\"a\"",
+            "string too short",
+        ),
+        (
+            "{\"$defs\":{\(f)},\"type\":\"string\",\"minLength\":2,\"maxLength\":4,\"pattern\":\"^[a-z]+$\"}",
+            "\"ab1\"",
+            "string pattern miss",
+        ),
+        (
+            "{\"$defs\":{\(f)},\"enum\":[\"alpha\",\"beta\",\"gamma\"]}",
+            "\"beta\"",
+            "short enum hit",
+        ),
+        (
+            "{\"$defs\":{\(f)},\"enum\":[\"alpha\",\"beta\",\"gamma\"]}",
+            "\"delta\"",
+            "short enum miss",
+        ),
+        // Null and boolean leaves.
+        ("{\"$defs\":{\(f)},\"type\":[\"null\",\"boolean\"]}", "null", "null leaf"),
+        ("{\"$defs\":{\(f)},\"type\":[\"null\",\"boolean\"]}", "true", "bool leaf"),
+        ("{\"$defs\":{\(f)},\"type\":[\"null\",\"boolean\"]}", "0", "leaf type miss"),
+        // Objects: required, properties (short & >16-byte names), additionalProperties, patterns, dependents.
+        (
+            "{\"$defs\":{\(f)},\"type\":\"object\",\"required\":[\"id\",\"very_long_property_name_exceeding_sixteen_bytes\"],\"properties\":{\"id\":{\"type\":\"integer\",\"minimum\":1},\"very_long_property_name_exceeding_sixteen_bytes\":{\"type\":\"string\",\"minLength\":1}},\"additionalProperties\":false}",
+            "{\"id\":42,\"very_long_property_name_exceeding_sixteen_bytes\":\"ok\"}",
+            "object valid",
+        ),
+        (
+            "{\"$defs\":{\(f)},\"type\":\"object\",\"required\":[\"id\",\"very_long_property_name_exceeding_sixteen_bytes\"],\"properties\":{\"id\":{\"type\":\"integer\",\"minimum\":1},\"very_long_property_name_exceeding_sixteen_bytes\":{\"type\":\"string\",\"minLength\":1}},\"additionalProperties\":false}",
+            "{\"id\":42,\"very_long_property_name_exceeding_sixteen_bytes\":\"ok\",\"extra\":1}",
+            "object extra prop",
+        ),
+        (
+            "{\"$defs\":{\(f)},\"type\":\"object\",\"patternProperties\":{\"^x_\":{\"type\":\"number\"}},\"dependentRequired\":{\"a\":[\"b\"]},\"unevaluatedProperties\":false}",
+            "{\"x_1\":3,\"a\":1,\"b\":2}",
+            "patternProperties + unevaluated miss",
+        ),
+        // Arrays: prefixItems, items, contains, uniqueItems, unevaluatedItems.
+        (
+            "{\"$defs\":{\(f)},\"type\":\"array\",\"prefixItems\":[{\"type\":\"string\"}],\"items\":{\"type\":\"integer\"},\"uniqueItems\":true,\"contains\":{\"const\":2}}",
+            "[\"head\",1,2,3]",
+            "array valid",
+        ),
+        (
+            "{\"$defs\":{\(f)},\"type\":\"array\",\"prefixItems\":[{\"type\":\"string\"}],\"items\":{\"type\":\"integer\"},\"uniqueItems\":true,\"contains\":{\"const\":2}}",
+            "[\"head\",2,2.0]",
+            "array duplicate numeric",
+        ),
+        // Tagged union (`oneOf` fast tag dispatch) + combinators (`if`/`then`/`else`, `not`, `$ref`).
+        (
+            "{\"$defs\":{\(f),\"a\":{\"required\":[\"kind\",\"v\"],\"properties\":{\"kind\":{\"const\":\"a\"},\"v\":{\"type\":\"integer\"}}},\"b\":{\"required\":[\"kind\",\"s\"],\"properties\":{\"kind\":{\"const\":\"b\"},\"s\":{\"type\":\"string\"}}}},\"oneOf\":[{\"$ref\":\"#/$defs/a\"},{\"$ref\":\"#/$defs/b\"}]}",
+            "{\"kind\":\"a\",\"v\":7}",
+            "tagged oneOf branch a",
+        ),
+        (
+            "{\"$defs\":{\(f),\"a\":{\"required\":[\"kind\",\"v\"],\"properties\":{\"kind\":{\"const\":\"a\"},\"v\":{\"type\":\"integer\"}}},\"b\":{\"required\":[\"kind\",\"s\"],\"properties\":{\"kind\":{\"const\":\"b\"},\"s\":{\"type\":\"string\"}}}},\"oneOf\":[{\"$ref\":\"#/$defs/a\"},{\"$ref\":\"#/$defs/b\"}]}",
+            "{\"s\":\"hi\",\"kind\":\"b\"}",
+            "tagged oneOf branch b reordered",
+        ),
+        (
+            "{\"$defs\":{\(f),\"a\":{\"required\":[\"kind\",\"v\"],\"properties\":{\"kind\":{\"const\":\"a\"},\"v\":{\"type\":\"integer\"}}},\"b\":{\"required\":[\"kind\",\"s\"],\"properties\":{\"kind\":{\"const\":\"b\"},\"s\":{\"type\":\"string\"}}}},\"oneOf\":[{\"$ref\":\"#/$defs/a\"},{\"$ref\":\"#/$defs/b\"}]}",
+            "{\"kind\":\"c\",\"v\":7}",
+            "tagged oneOf unknown tag",
+        ),
+        (
+            "{\"$defs\":{\(f)},\"if\":{\"properties\":{\"flag\":{\"const\":true}},\"required\":[\"flag\"]},\"then\":{\"required\":[\"on\"]},\"else\":{\"not\":{\"required\":[\"on\"]}}}",
+            "{\"flag\":false,\"on\":1}",
+            "if/else/not violation",
+        ),
+        // Instance flaws: duplicate object keys & oversized exponent must never be accepted by judge.
+        ("{\"$defs\":{\(f)},\"type\":\"object\"}", "{\"a\":1,\"a\":2}", "duplicate key flaw"),
+        ("{\"$defs\":{\(f)},\"type\":\"number\"}", "1e-1000000000", "huge exponent flaw"),
+        (
+            "{\"$defs\":{\(f)},\"properties\":{\"x\":{\"minimum\":0}}}",
+            "{\"x\":1e-1000000000}",
+            "nested huge exponent under leaf",
+        ),
+    ]
+    for (schema, data, label) in cases {
+        diff_judge_apply(schema, data, jsonschema.defaults(), label)?
+    }
+    // Tight work and depth bounds on a tagged union and recursive list schema.
+    let tagged = "{\"$defs\":{\(f),\"a\":{\"required\":[\"kind\",\"x\"],\"properties\":{\"kind\":{\"const\":\"a\"}}},\"b\":{\"required\":[\"kind\"],\"properties\":{\"kind\":{\"const\":\"b\"}}}},\"oneOf\":[{\"$ref\":\"#/$defs/a\"},{\"$ref\":\"#/$defs/b\"}]}"
+    for work in 0u64 .. 25 {
+        diff_judge_apply(
+            tagged,
+            "{\"kind\":\"b\",\"x\":1}",
+            limits(64, work), "tagged work \(work)",
+        )?
+    }
+    for depth in 3u64 .. 6 {
+        diff_judge_apply(
+            tagged,
+            "{\"kind\":\"b\",\"x\":1}",
+            limits(depth, 1000), "tagged depth \(depth)",
+        )?
+    }
+    Ok(())
+}
+
+/// JS-7. Boundary cases for `exponent_fits`: nine significant exponent digits fit regardless
+/// of case, sign, leading zeros, or mantissa length; ten significant digits are refused.
+@test
+fn js7_exponent_fits_boundaries() -> Result[(), String] {
+    let fits_cases: List[
+        (String, String),
+    ] = [
+        ("0e999999999", "11 bytes, 9 digits"),
+        ("0E999999999", "11 bytes, uppercase E, 9 digits"),
+        ("1e-99999999", "11 bytes, negative exponent, 8 digits"),
+        ("123456789012", "12 bytes, no exponent"),
+        ("-0.123456789", "12 bytes, fraction without exponent"),
+        ("0e+999999999", "12 bytes, plus sign + 9 digits"),
+        ("1e-999999999", "12 bytes, minus sign + 9 digits"),
+        ("0E+999999999", "12 bytes, uppercase E + plus + 9 digits"),
+        ("1E-999999999", "12 bytes, uppercase E + minus + 9 digits"),
+        ("0e0999999999", "12 bytes, one leading zero + 9 digits"),
+        ("1e0000000000", "12 bytes, all-zero exponent"),
+        ("1e+0000000000", "13 bytes, plus + all-zero exponent"),
+        ("1e-0000000000", "13 bytes, minus + all-zero exponent"),
+        ("0e+000000000999999999", "leading zeros + 9 digits positive"),
+        ("1e-000000000999999999", "leading zeros + 9 digits negative"),
+        ("0.0000000000e1", "long mantissa + 1-digit exponent"),
+        ("-0.0000000000E+999999999", "long mantissa + uppercase E + 9 digits"),
+    ]
+    for (num, label) in fits_cases {
+        want(run("true", num, jsonschema.defaults(), None), Valid, "fits true: \(label)")?
+        want(
+            run("{\"type\":\"number\"}", num, jsonschema.defaults(), None),
+            Valid, "fits number: \(label)",
+        )?
+    }
+    let reject_cases: List[
+        (String, String),
+    ] = [
+        ("0e1000000000", "12 bytes, 10 digits"),
+        ("0E1000000000", "12 bytes, uppercase E, 10 digits"),
+        ("0e+1000000000", "13 bytes, plus + 10 digits"),
+        ("1e-1000000000", "13 bytes, minus + 10 digits"),
+        ("0E+1000000000", "13 bytes, uppercase E + plus + 10 digits"),
+        ("1E-1000000000", "13 bytes, uppercase E + minus + 10 digits"),
+        ("0e0000000001000000000", "leading zeros + 10 digits"),
+        ("0e+0000000001000000000", "plus + leading zeros + 10 digits"),
+        ("1e-0000000001000000000", "minus + leading zeros + 10 digits"),
+        ("-0.0000000000E-1000000000", "long mantissa + 10 digits"),
+    ]
+    for (num, label) in reject_cases {
+        want(run("true", num, jsonschema.defaults(), None), Violated(""), "reject true: \(label)")?
+        want(
+            run("{\"minimum\":0}", num, jsonschema.defaults(), None),
+            Violated(""), "reject minimum: \(label)",
+        )?
+        want(
+            run(
+                "{\"properties\":{\"n\":{\"type\":\"number\"}}}", "{\"n\":\(num)}",
+                jsonschema.defaults(),
+                None,
+            ),
+            Violated("/n"), "reject nested: \(label)",
+        )?
+    }
+    Ok(())
 }
